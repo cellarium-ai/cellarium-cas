@@ -24,6 +24,15 @@ and this project adheres to `Semantic Versioning <https://semver.org/spec/v2.0.0
   Fixed
   ~~~~~
 
+Unreleased
+----------
+
+Removed
+~~~~~~~
+- Benchmarking moved to the separate ``cellarium-cas-benchmark`` package, which depends on ``cellarium-cas``.
+  Removed ``cellarium.cas.benchmarking`` (including the comparators), the ``cellarium-cas benchmark`` command
+  group (now ``cellarium-cas-benchmark``), the ``[benchmark]`` extra and ``cli._io.collect_annotate_output_dirs``.
+
 1.10.0 - 2026-12-08
 -------------------
 

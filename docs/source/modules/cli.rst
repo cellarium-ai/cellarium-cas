@@ -3,7 +3,7 @@
 Command-Line Interface
 ######################
 
-``cellarium-cas`` ships a command-line interface for running annotation and benchmarking jobs
+``cellarium-cas`` ships a command-line interface for running annotation jobs
 without writing Python. The API token is read from the ``CAS_API_TOKEN`` environment variable
 by default, or passed explicitly via ``--cas-api-token``.
 
@@ -68,31 +68,7 @@ matrices. Level flavors need ``granularity_resource.json``, which ``annotate`` s
 benchmark
 ---------
 
-Evaluate annotation quality against a labelled reference dataset.  The benchmark
-subcommands consume output directories produced by ``cellarium-cas annotate``.
-All benchmark artifacts (confusion matrices, metric CSVs) are written to a single
-``--output-dir`` that acts as the benchmarking workspace.  Annotate directories
-are never modified.
-
-The pipeline has four ordered steps plus a convenience command that runs all of them:
-
-.. code-block:: bash
-
-    # All-in-one
-    cellarium-cas benchmark all \
-        --annotate-dirs ./annotate_outputs \
-        --output-dir    ./benchmark_results \
-        --gt-label      cell_type_ontology_term_id \
-        --inferred-label cas_cell_type_name_1
-
-    # Or step by step
-    cellarium-cas benchmark confusion-matrix ...
-    cellarium-cas benchmark aggregate        ...
-    cellarium-cas benchmark f-measure        ...
-    cellarium-cas benchmark hierarchical     ...
-
-See :doc:`benchmarking` for full documentation of the pipeline and output columns.
-
-.. click:: cellarium.cas.cli.benchmark:benchmark_group
-   :prog: cellarium-cas benchmark
-   :nested: full
+Benchmarking moved to the separate
+`cellarium-cas-benchmark <https://github.com/cellarium-ai/cellarium-cas-benchmark>`_ package
+(installed from source, not published to PyPI), which consumes the output directories produced by
+``cellarium-cas annotate``.
