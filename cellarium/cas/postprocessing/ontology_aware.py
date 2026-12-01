@@ -1,17 +1,19 @@
 import typing as t
 from collections import OrderedDict, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from operator import itemgetter
 
 import numpy as np
 import scipy.sparse as sp
 from anndata import AnnData
+from deprecated import deprecated
 
 from cellarium.cas.logging import logger
 from cellarium.cas.models import CellTypeOntologyAwareResults
 
 from .cell_ontology.cell_ontology_cache import CL_CELL_ROOT_NODE, CellOntologyCache
+from .cell_ontology.granularity_cache import GRANULARITY_LEVELS, CellGranularityCache
 from .common import get_obs_indices_for_cluster
 
 # AnnData-related constants
@@ -301,6 +303,10 @@ def generate_phyloxml_from_scored_cell_ontology_tree(
     return phyloxml_string
 
 
+# Deprecated path-depth top-k API, kept for backward compatibility.
+
+
+# Helper of the deprecated ``compute_most_granular_top_k_calls_*`` functions; superseded by ``get_most_granular_call``.
 def get_most_granular_top_k_calls(
     aggregated_scores: AggregatedCellOntologyScores,
     cl: CellOntologyCache,
@@ -326,6 +332,10 @@ def get_most_granular_top_k_calls(
     return trunc_list
 
 
+@deprecated(
+    version="1.10.0",
+    reason="Use :func:`compute_annotation_levels_single` instead. It ranks by curated granularity depth and writes four granularity levels.",
+)
 def compute_most_granular_top_k_calls_single(
     adata: AnnData,
     cl: CellOntologyCache,
@@ -363,71 +373,10 @@ def compute_most_granular_top_k_calls_single(
         adata.obs[k] = v
 
 
-def get_knn_neighbor_indices(
-    adata: AnnData,
-    k_neighbors: int,
-    representation_obsm_key: t.Optional[str] = None,
-    compute_neighbors_if_missing: bool = True,
-) -> t.List[np.ndarray]:
-    """
-    Return nearest query-cell neighbor indices for every cell.
-
-    Uses the precomputed scanpy-style kNN graph stored in ``adata.obsp['distances']`` when present.
-    If the graph is absent and ``compute_neighbors_if_missing`` is True, compute it with
-    ``scanpy.pp.neighbors`` on ``adata.X`` (or the ``adata.obsm`` representation given by
-    ``representation_obsm_key``). If the graph is absent and the flag is False, raise ``ValueError``.
-
-    :param adata: AnnData object containing the query cells.
-    :param k_neighbors: Number of nearest neighbors per cell to return.
-    :param representation_obsm_key: Optional ``adata.obsm`` key holding the query-cell representation used to
-        build the kNN graph when it is missing. ``None`` (default) uses ``adata.X``.
-    :param compute_neighbors_if_missing: If True and no graph is stored in ``adata.obsp['distances']``,
-        compute one with ``scanpy.pp.neighbors``. Defaults to True.
-
-    :raises ValueError: If no graph exists and computation is disabled, or if the graph has fewer than
-        ``k_neighbors`` non-self neighbors for any cell.
-
-    :returns: A list with one array per cell, holding the nearest neighbor indices sorted by increasing distance.
-    """
-    if "distances" not in adata.obsp:
-        if not compute_neighbors_if_missing:
-            raise ValueError(
-                "No precomputed kNN graph in adata.obsp['distances']. "
-                "Set compute_neighbors_if_missing=True to compute one with scanpy.pp.neighbors."
-            )
-        logger.info("No precomputed kNN graph found; computing neighbors with scanpy.pp.neighbors.")
-        import scanpy as sc
-
-        # scanpy stores n_neighbors - 1 edges per cell (self is excluded), so request k_neighbors + 1
-        # to end up with exactly k_neighbors neighbors per cell.
-        sc.pp.neighbors(
-            adata,
-            n_neighbors=k_neighbors + 1,
-            use_rep="X" if representation_obsm_key is None else representation_obsm_key,
-        )
-    else:
-        logger.info("Found precomputed kNN graph in adata.obsp['distances']; using it.")
-
-    distances_csr = adata.obsp["distances"].tocsr()
-    neighbor_indices = []
-    for i_cell in range(adata.n_obs):
-        row = distances_csr[i_cell]
-        order = np.argsort(row.data)
-        # exclude the cell itself; scanpy graphs omit self, hand-built graphs may include it
-        neighbor_idx = row.indices[order]
-        neighbor_idx = neighbor_idx[neighbor_idx != i_cell]
-        neighbor_indices.append(neighbor_idx[:k_neighbors])
-
-    neighbor_counts = np.array([len(indices) for indices in neighbor_indices])
-    if neighbor_counts.size and neighbor_counts.min() < k_neighbors:
-        raise ValueError(
-            f"Requested k_neighbors={k_neighbors}, but the precomputed kNN graph has only "
-            f"{neighbor_counts.min()} to {neighbor_counts.max()} non-self neighbors per cell. "
-            "Recompute the graph with more neighbors."
-        )
-    return neighbor_indices
-
-
+@deprecated(
+    version="1.10.0",
+    reason="Use :func:`compute_annotation_levels_knn` instead. It ranks by curated granularity depth and writes four granularity levels.",
+)
 def compute_most_granular_top_k_calls_knn(
     adata: AnnData,
     cl: CellOntologyCache,
@@ -499,6 +448,10 @@ def compute_most_granular_top_k_calls_knn(
         adata.obs[k] = v
 
 
+@deprecated(
+    version="1.10.0",
+    reason="Use :func:`compute_annotation_levels_cluster` instead. It ranks by curated granularity depth and writes four granularity levels.",
+)
 def compute_most_granular_top_k_calls_cluster(
     adata: AnnData,
     cl: CellOntologyCache,
@@ -541,3 +494,341 @@ def compute_most_granular_top_k_calls_cluster(
 
     for k, v in top_k_calls_dict.items():
         adata.obs[k] = v
+
+
+@dataclass(frozen=True)
+class GranularityCellTypeCall:
+    """
+    The selected cell type call with its curated L1-L4 granularity annotations.
+
+    ``levels`` maps ``"l1"`` (coarsest) to ``"l4"`` (most granular) to CL IDs as defined by the lookup.
+    ``level_scores`` holds the aggregated evidence score of each CL term appearing in ``levels``.
+
+    A missing call is represented by ``score=None``, ``cl_name=None``, ``label=None``, all levels set to
+    ``None``, and no level scores. No confidence score is fabricated when no eligible term exists.
+    """
+
+    score: t.Optional[float]
+    cl_name: t.Optional[str]
+    label: t.Optional[str]
+    levels: t.Dict[str, t.Optional[str]]
+    level_scores: t.Dict[str, float] = field(default_factory=dict)
+
+
+MISSING_GRANULARITY_CELL_TYPE_CALL = GranularityCellTypeCall(
+    score=None,
+    cl_name=None,
+    label=None,
+    levels=dict.fromkeys(GRANULARITY_LEVELS),
+)
+
+
+def get_most_granular_call(
+    aggregated_scores: AggregatedCellOntologyScores,
+    cl: CellOntologyCache,
+    granularity_cache: CellGranularityCache,
+    min_acceptable_score: float,
+) -> GranularityCellTypeCall:
+    """
+    Select the single most granular ontology term by curated depth, ontology depth, then score.
+
+    Only terms with ``score >= min_acceptable_score`` and a non-zero curated depth in
+    ``granularity_cache`` are eligible. The selected term maximizes
+    ``(curated_depth, longest_path_depth, score)``; ties are broken deterministically by CL term ID
+    ascending. Terms absent from ontology path lengths have longest path depth 0. L1-L4 annotations
+    are retrieved from the selected term's curated mapping.
+
+    :param aggregated_scores: Aggregated CAS ontology-aware evidence scores.
+    :param cl: The CellOntologyCache used to resolve human-readable labels.
+    :param granularity_cache: The curated granularity lookup.
+    :param min_acceptable_score: Minimum evidence score for a term to be eligible.
+
+    :returns: The selected call, or :data:`MISSING_GRANULARITY_CELL_TYPE_CALL` if no term is eligible.
+    """
+    longest_path_depths = cl.get_longest_path_lengths_from_target(CL_CELL_ROOT_NODE)
+    best_key = None
+    best_name = None
+    for score, cl_name in zip(aggregated_scores.aggregated_scores_c, aggregated_scores.cl_names):
+        if score < min_acceptable_score:
+            continue
+        depth = granularity_cache.get_depth(cl_name)
+        if depth == 0:
+            continue
+        key = (depth, longest_path_depths.get(cl_name, 0), score)
+        if best_key is None or key > best_key or (key == best_key and cl_name < best_name):
+            best_key, best_name = key, cl_name
+    if best_key is None:
+        return MISSING_GRANULARITY_CELL_TYPE_CALL
+
+    cl_name = best_name
+    levels = granularity_cache.get_levels(cl_name)
+    level_names = {name for name in levels.values() if name is not None}
+    level_scores = {
+        name: float(score)
+        for score, name in zip(aggregated_scores.aggregated_scores_c, aggregated_scores.cl_names)
+        if name in level_names
+    }
+    return GranularityCellTypeCall(
+        score=float(best_key[2]),
+        cl_name=cl_name,
+        label=cl.cl_names_to_labels_map.get(cl_name),
+        levels=levels,
+        level_scores=level_scores,
+    )
+
+
+def _initialize_obs_columns(obs_prefix: str, n_obs: int) -> t.Dict[str, t.List]:
+    """Create empty output columns for granularity positions 1 (most granular) to 4 (least granular)."""
+    return {
+        f"{obs_prefix}_{suffix}_{position}": [None] * n_obs
+        for position in range(1, len(GRANULARITY_LEVELS) + 1)
+        for suffix in ("score", "name", "label")
+    }
+
+
+def _assign_call(
+    columns: t.Dict[str, t.List],
+    obs_indices: t.Sequence[int],
+    obs_prefix: str,
+    call: GranularityCellTypeCall,
+    cl: CellOntologyCache,
+    fill_missing_levels: bool,
+) -> None:
+    """
+    Write the selected call into the output columns.
+
+    Position 1 holds the most granular level (lookup ``l4``) and position 4 the least granular (lookup ``l1``).
+    """
+    for position, level in enumerate(reversed(GRANULARITY_LEVELS), start=1):
+        name = call.levels[level]
+        if level == "l4" and name is None and fill_missing_levels:
+            name = call.levels["l3"]
+        values = {
+            f"{obs_prefix}_score_{position}": call.level_scores.get(name),
+            f"{obs_prefix}_name_{position}": name,
+            f"{obs_prefix}_label_{position}": cl.cl_names_to_labels_map.get(name),
+        }
+        for column_name, value in values.items():
+            for idx in obs_indices:
+                columns[column_name][idx] = value
+
+
+def compute_annotation_levels_single(
+    adata: AnnData,
+    cl: CellOntologyCache,
+    granularity_cache: CellGranularityCache,
+    min_acceptable_score: float,
+    obs_prefix: str = "cas_annotation",
+    fill_missing_levels: bool = True,
+):
+    """
+    Assign the most granular cell type call to individual cells in ``adata.obs``.
+
+    :param adata: AnnData object with ``cas_cl_scores`` already inserted.
+    :param cl: The CellOntologyCache object containing cell ontology term names and labels.
+    :param granularity_cache: The curated L1-L4 granularity lookup.
+    :param min_acceptable_score: Minimum evidence score for a cell type call to be considered.
+    :param obs_prefix: Prefix for the ``.obs`` columns to write results into.
+    :param fill_missing_levels: If True, fill missing L4 from L3 only. Other undefined levels
+        remain null; if False, L4 stays null too.
+
+    Writes ``{obs_prefix}_score_{n}``, ``{obs_prefix}_name_{n}`` and ``{obs_prefix}_label_{n}`` for
+    ``n`` = 1 (most granular level, lookup ``l4``) to 4 (least granular level, lookup ``l1``). ``name`` holds the
+    CL ID, ``label`` its readable name, and ``score`` the aggregated evidence score of that term.
+    """
+    scores_array_nc = adata.obsm[CAS_CL_SCORES_ANNDATA_OBSM_KEY].toarray()
+    columns = _initialize_obs_columns(obs_prefix, adata.n_obs)
+
+    # make a wrapped aggregated scores dataclass for the single cell in question
+    aggregated_scores = AggregatedCellOntologyScores(
+        aggregation_op=CellOntologyScoresAggregationOp.MEAN,
+        aggregation_domain=CellOntologyScoresAggregationDomain.ALL_CELLS,
+        threshold=0.0,
+        aggregated_scores_c=np.zeros((len(cl.cl_names))),
+        fraction_over_threshold_c=np.ones((len(cl.cl_names))),
+        cl_labels=cl.cl_labels,
+        cl_names=cl.cl_names,
+    )
+
+    for i_cell in range(adata.n_obs):
+        aggregated_scores.aggregated_scores_c = scores_array_nc[i_cell]
+        call = get_most_granular_call(aggregated_scores, cl, granularity_cache, min_acceptable_score)
+        _assign_call(columns, [i_cell], obs_prefix, call, cl, fill_missing_levels)
+
+    for column_name, values in columns.items():
+        adata.obs[column_name] = values
+
+
+def get_knn_neighbor_indices(
+    adata: AnnData,
+    k_neighbors: int,
+    representation_obsm_key: t.Optional[str] = None,
+    compute_neighbors_if_missing: bool = True,
+) -> t.List[np.ndarray]:
+    """
+    Return nearest query-cell neighbor indices for every cell.
+
+    Uses the precomputed scanpy-style kNN graph stored in ``adata.obsp['distances']`` when present.
+    If the graph is absent and ``compute_neighbors_if_missing`` is True, compute it with
+    ``scanpy.pp.neighbors`` on ``adata.X`` (or the ``adata.obsm`` representation given by
+    ``representation_obsm_key``). If the graph is absent and the flag is False, raise ``ValueError``.
+
+    :param adata: AnnData object containing the query cells.
+    :param k_neighbors: Number of nearest neighbors per cell to return.
+    :param representation_obsm_key: Optional ``adata.obsm`` key holding the query-cell representation used to
+        build the kNN graph when it is missing. ``None`` (default) uses ``adata.X``.
+    :param compute_neighbors_if_missing: If True and no graph is stored in ``adata.obsp['distances']``,
+        compute one with ``scanpy.pp.neighbors``. Defaults to True.
+
+    :raises ValueError: If no graph exists and computation is disabled, or if the graph has fewer than
+        ``k_neighbors`` non-self neighbors for any cell.
+
+    :returns: A list with one array per cell, holding the nearest neighbor indices sorted by increasing distance.
+    """
+    if "distances" not in adata.obsp:
+        if not compute_neighbors_if_missing:
+            raise ValueError(
+                "No precomputed kNN graph in adata.obsp['distances']. "
+                "Set compute_neighbors_if_missing=True to compute one with scanpy.pp.neighbors."
+            )
+        logger.info("No precomputed kNN graph found; computing neighbors with scanpy.pp.neighbors.")
+        import scanpy as sc
+
+        # scanpy stores n_neighbors - 1 edges per cell (self is excluded), so request k_neighbors + 1
+        # to end up with exactly k_neighbors neighbors per cell.
+        sc.pp.neighbors(
+            adata,
+            n_neighbors=k_neighbors + 1,
+            use_rep="X" if representation_obsm_key is None else representation_obsm_key,
+        )
+    else:
+        logger.info("Found precomputed kNN graph in adata.obsp['distances']; using it.")
+
+    distances_csr = adata.obsp["distances"].tocsr()
+    neighbor_indices = []
+    for i_cell in range(adata.n_obs):
+        row = distances_csr[i_cell]
+        order = np.argsort(row.data)
+        # exclude the cell itself; scanpy graphs omit self, hand-built graphs may include it
+        neighbor_idx = row.indices[order]
+        neighbor_idx = neighbor_idx[neighbor_idx != i_cell]
+        neighbor_indices.append(neighbor_idx[:k_neighbors])
+
+    neighbor_counts = np.array([len(indices) for indices in neighbor_indices])
+    if neighbor_counts.size and neighbor_counts.min() < k_neighbors:
+        raise ValueError(
+            f"Requested k_neighbors={k_neighbors}, but the precomputed kNN graph has only "
+            f"{neighbor_counts.min()} to {neighbor_counts.max()} non-self neighbors per cell. "
+            "Recompute the graph with more neighbors."
+        )
+    return neighbor_indices
+
+
+def compute_annotation_levels_knn(
+    adata: AnnData,
+    cl: CellOntologyCache,
+    granularity_cache: CellGranularityCache,
+    min_acceptable_score: float,
+    k_neighbors: int = 5,
+    representation_obsm_key: t.Optional[str] = None,
+    compute_neighbors_if_missing: bool = True,
+    aggregation_op: CellOntologyScoresAggregationOp = CellOntologyScoresAggregationOp.MEAN,
+    aggregation_domain: CellOntologyScoresAggregationDomain = CellOntologyScoresAggregationDomain.ALL_CELLS,
+    aggregation_score_threshold: float = 1e-4,
+    obs_prefix: str = "cas_annotation_knn",
+    fill_missing_levels: bool = True,
+):
+    """
+    Assign the most granular cell type call per kNN neighborhood in ``adata.obs``.
+
+    Keeps single-cell resolution: for each cell, its CAS scores are aggregated over the cell itself
+    plus its ``k_neighbors`` nearest query-cell neighbors (instead of over a hard Leiden cluster).
+    Neighborhoods overlap, so every cell keeps its own refined annotation.
+
+    :param adata: AnnData object with ``cas_cl_scores`` already inserted via :meth:`insert_ontology_aware_response`.
+    :param cl: The CellOntologyCache object containing cell ontology term names and labels.
+    :param granularity_cache: The curated L1-L4 granularity lookup.
+    :param min_acceptable_score: Minimum evidence score for a cell type call to be considered.
+    :param representation_obsm_key: Optional ``adata.obsm`` key holding the query-cell representation used to
+        build the kNN graph when it is missing. ``None`` (default) uses ``adata.X``.
+    :param compute_neighbors_if_missing: If True and no kNN graph is stored in ``adata.obsp['distances']``,
+        compute one with ``scanpy.pp.neighbors``. Defaults to True.
+    :raises ValueError: If no graph exists and computation is disabled, or if the graph has fewer than
+        ``k_neighbors`` non-self neighbors for any cell.
+    :param aggregation_op: The aggregation operation to apply to the CAS scores within each neighborhood.
+    :param aggregation_domain: The domain over which to perform the aggregation.
+    :param aggregation_score_threshold: The threshold value for considering a CAS score as non-zero.
+    :param obs_prefix: Prefix for the ``.obs`` columns to write results into.
+    :param fill_missing_levels: If True, fill missing L4 from L3 only. Other undefined levels
+        remain null; if False, L4 stays null too.
+
+    Writes ``{obs_prefix}_score_{n}``, ``{obs_prefix}_name_{n}`` and ``{obs_prefix}_label_{n}`` for
+    ``n`` = 1 (most granular level, lookup ``l4``) to 4 (least granular level, lookup ``l1``). ``name`` holds the
+    CL ID, ``label`` its readable name, and ``score`` the aggregated evidence score of that term.
+    """
+    neighbor_indices = get_knn_neighbor_indices(
+        adata=adata,
+        k_neighbors=k_neighbors,
+        representation_obsm_key=representation_obsm_key,
+        compute_neighbors_if_missing=compute_neighbors_if_missing,
+    )
+
+    n_obs = adata.n_obs
+    columns = _initialize_obs_columns(obs_prefix, n_obs)
+
+    for i_cell in range(n_obs):
+        # self + its k nearest query-cell neighbors
+        obs_indices = np.concatenate(([i_cell], neighbor_indices[i_cell]))
+        aggregated_scores = get_aggregated_cas_ontology_aware_scores(
+            adata, obs_indices, aggregation_op, aggregation_domain, aggregation_score_threshold
+        )
+        call = get_most_granular_call(aggregated_scores, cl, granularity_cache, min_acceptable_score)
+        _assign_call(columns, [i_cell], obs_prefix, call, cl, fill_missing_levels)
+
+    for column_name, values in columns.items():
+        adata.obs[column_name] = values
+
+
+def compute_annotation_levels_cluster(
+    adata: AnnData,
+    cl: CellOntologyCache,
+    granularity_cache: CellGranularityCache,
+    min_acceptable_score: float,
+    cluster_label_obs_column: str,
+    aggregation_op: CellOntologyScoresAggregationOp = CellOntologyScoresAggregationOp.MEAN,
+    aggregation_domain: CellOntologyScoresAggregationDomain = CellOntologyScoresAggregationDomain.ALL_CELLS,
+    aggregation_score_threshod: float = 1e-4,
+    obs_prefix: str = "cas_annotation_cluster",
+    fill_missing_levels: bool = True,
+):
+    """
+    Assign the most granular cell type call per cluster in ``adata.obs``.
+
+    :param adata: AnnData object with ``cas_cl_scores`` already inserted.
+    :param cl: The CellOntologyCache object containing cell ontology term names and labels.
+    :param granularity_cache: The curated L1-L4 granularity lookup.
+    :param min_acceptable_score: Minimum evidence score for a cell type call to be considered.
+    :param cluster_label_obs_column: The ``.obs`` column containing cluster labels.
+    :param aggregation_op: The aggregation operation to apply to the CAS scores within each cluster.
+    :param aggregation_domain: The domain over which to perform the aggregation.
+    :param aggregation_score_threshod: The threshold value for considering a CAS score as non-zero.
+    :param obs_prefix: Prefix for the ``.obs`` columns to write results into.
+    :param fill_missing_levels: If True, fill missing L4 from L3 only. Other undefined levels
+        remain null; if False, L4 stays null too.
+
+    Writes ``{obs_prefix}_score_{n}``, ``{obs_prefix}_name_{n}`` and ``{obs_prefix}_label_{n}`` for
+    ``n`` = 1 (most granular level, lookup ``l4``) to 4 (least granular level, lookup ``l1``). ``name`` holds the
+    CL ID, ``label`` its readable name, and ``score`` the aggregated evidence score of that term.
+    """
+    columns = _initialize_obs_columns(obs_prefix, adata.n_obs)
+
+    for cluster_label in adata.obs[cluster_label_obs_column].cat.categories:
+        obs_indices = get_obs_indices_for_cluster(adata, cluster_label_obs_column, cluster_label)
+        aggregated_scores = get_aggregated_cas_ontology_aware_scores(
+            adata, obs_indices, aggregation_op, aggregation_domain, aggregation_score_threshod
+        )
+        call = get_most_granular_call(aggregated_scores, cl, granularity_cache, min_acceptable_score)
+        _assign_call(columns, obs_indices, obs_prefix, call, cl, fill_missing_levels)
+
+    for column_name, values in columns.items():
+        adata.obs[column_name] = values

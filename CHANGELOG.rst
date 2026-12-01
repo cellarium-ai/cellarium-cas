@@ -21,6 +21,32 @@ and this project adheres to `Semantic Versioning <https://semver.org/spec/v2.0.0
   Fixed
   ~~~~~
 
+1.10.0 - 2026-12-01
+-------------------
+
+Added
+~~~~~
+- Added ``compute_annotation_levels_single``, ``compute_annotation_levels_cluster`` and ``compute_annotation_levels_knn`` post-processing functions and matching ``CASClient`` methods. They select one source term per cell/cluster/neighborhood by curated granularity depth (1-4), then evidence score, then CL term ID, and write its curated L1-L4 mapping as four granularity positions ``{obs_prefix}_{label,name,score}_{n}`` for ``n`` = 1 (most granular, lookup ``l4``) to 4 (least granular, lookup ``l1``). Cell Ontology path depth is not used. With ``fill_missing_levels=True`` (default), only missing L4 inherits L3 when L3 exists; other missing levels stay null. ``False`` leaves L4 null too. A call without an eligible term is written as ``None``. Default ``obs_prefix`` is ``cas_annotation``, ``cas_annotation_cluster`` and ``cas_annotation_knn``.
+- Added ``CellGranularityCache`` for the curated L1-L4 granularity lookup, ``get_most_granular_call``, and ``GranularityCellTypeCall`` / ``MISSING_GRANULARITY_CELL_TYPE_CALL`` for selected annotations.
+- ``CASClient`` fetches and caches the curated granularity resource from the backend, using the same ontology resource name as the cell ontology resource. A prefilled ``client._granularity_cache`` can override the source for offline tests.
+
+Changed
+~~~~~~~
+- ``annotate`` CLI now uses ``compute_annotation_levels_*`` and writes ``cas_annotation_*``, ``cas_annotation_cluster_*`` and ``cas_annotation_knn_*`` position columns to ``inferred_labels.csv``.
+
+Deprecated
+~~~~~~~~~~
+- Deprecated ``compute_most_granular_top_k_calls_single``, ``compute_most_granular_top_k_calls_cluster``, ``compute_most_granular_top_k_calls_knn`` (functions and ``CASClient`` methods) in favor of ``compute_annotation_levels_*``. Their behavior is unchanged.
+
+Removed
+~~~~~~~
+- Removed the ``annotate --top-k`` and ``annotate --shortest-path/--longest-path`` CLI options (and the ``top_k`` / ``use_shortest_path`` arguments of ``cellarium.cas.cli.annotate.annotate``); the CLI no longer uses the path-depth top-k API.
+
+Fixed
+~~~~~
+- Excluded ``pytest==9.2.0`` from test requirements. That release can raise
+  ``AttributeError: 'NodeId' object has no attribute '_str_cache'`` on Python 3.10.0 during pytest startup.
+
 1.9.1 - 2026-11-18
 ------------------
 

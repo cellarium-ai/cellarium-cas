@@ -43,13 +43,11 @@ def annotate(
     weighting_prefactor: float = DEFAULT_WEIGHTING_PREFACTOR,
     infer_labels: bool = False,
     min_acceptable_score: float = 0.2,
-    top_k: int = 3,
     save_metadata: bool = True,
     save_ontology_resource: bool = True,
     output_h5ad: t.Optional[str] = None,
     cluster_label_obs_column: t.Optional[str] = None,
     knn_smoothing: t.Optional[int] = None,
-    use_shortest_path: bool = False,
 ) -> t.Dict[str, t.Any]:
     """
     Annotate a single-cell dataset using the CAS ontology-aware strategy and save outputs to disk.
@@ -70,17 +68,15 @@ def annotate(
     :param weighting_prefactor: Weighting prefactor controlling neighbor distance weight decay.
     :param infer_labels: If ``True``, run postprocessing and save ``inferred_labels.csv``.
     :param min_acceptable_score: Minimum score for a cell type call. Used when ``infer_labels=True``.
-    :param top_k: Number of top cell type calls per cell. Used when ``infer_labels=True``.
     :param save_metadata: If ``True``, save ``metadata.json`` with run provenance info.
     :param save_ontology_resource: If ``True``, save ``ontology_resource.json`` for offline benchmarking.
     :param output_h5ad: If provided, insert CAS annotations into ``adata`` and save it as an ``.h5ad`` file at this path.
     :param cluster_label_obs_column: If provided, run cluster-level label inference using this ``adata.obs`` column
-        and include ``cas_cluster_type_*`` columns in ``inferred_labels.csv``. Results are also written to the h5ad
+        and include ``cas_annotation_cluster_*`` columns in ``inferred_labels.csv``. Results are also written to the h5ad
         when ``output_h5ad`` is set.
     :param knn_smoothing: If provided, run kNN-based score smoothing with this many query-cell neighbors and
-        include ``cas_knn_cell_type_*`` columns in ``inferred_labels.csv``. Results are also written to the h5ad
+        include ``cas_annotation_knn_*`` columns in ``inferred_labels.csv``. Results are also written to the h5ad
         when ``output_h5ad`` is set.
-    :param use_shortest_path: Rank top-k calls by shortest (True) or longest (False) ontology path depth.
 
     :returns: Dict of paths written:
         ``output_dir``, ``ontology_response_path``, and optionally
@@ -136,68 +132,38 @@ def annotate(
         cas.insert_ontology_aware_response(response, adata)
 
     if infer_labels:
-        cas.compute_most_granular_top_k_calls_single(
+        cas.compute_annotation_levels_single(
             adata=adata,
             min_acceptable_score=min_acceptable_score,
-            top_k=top_k,
-            use_shortest_path=use_shortest_path,
         )
 
     if cluster_label_obs_column is not None:
-        cas.compute_most_granular_top_k_calls_cluster(
+        cas.compute_annotation_levels_cluster(
             adata=adata,
             min_acceptable_score=min_acceptable_score,
             cluster_label_obs_column=cluster_label_obs_column,
-            top_k=top_k,
-            obs_prefix="cas_cluster_type",
-            use_shortest_path=use_shortest_path,
         )
 
     if knn_smoothing is not None:
-        cas.compute_most_granular_top_k_calls_knn(
+        cas.compute_annotation_levels_knn(
             adata=adata,
             min_acceptable_score=min_acceptable_score,
             k_neighbors=knn_smoothing,
-            top_k=top_k,
-            obs_prefix="cas_knn_cell_type",
-            use_shortest_path=use_shortest_path,
         )
 
     if infer_labels or cluster_label_obs_column is not None or knn_smoothing is not None:
-        label_cols = [f"cas_cell_type_label_{i}" for i in range(1, top_k + 1)] if infer_labels else []
-        name_cols = [f"cas_cell_type_name_{i}" for i in range(1, top_k + 1)] if infer_labels else []
-        score_cols = [f"cas_cell_type_score_{i}" for i in range(1, top_k + 1)] if infer_labels else []
-        cluster_label_cols = (
-            [f"cas_cluster_type_label_{i}" for i in range(1, top_k + 1)] if cluster_label_obs_column is not None else []
+
+        def _inference_columns(prefix: str, enabled: bool) -> t.List[str]:
+            if not enabled:
+                return []
+            return [f"{prefix}_{suffix}_{level}" for level in range(1, 5) for suffix in ("label", "name", "score")]
+
+        inference_cols = (
+            _inference_columns("cas_annotation", infer_labels)
+            + _inference_columns("cas_annotation_cluster", cluster_label_obs_column is not None)
+            + _inference_columns("cas_annotation_knn", knn_smoothing is not None)
         )
-        cluster_name_cols = (
-            [f"cas_cluster_type_name_{i}" for i in range(1, top_k + 1)] if cluster_label_obs_column is not None else []
-        )
-        cluster_score_cols = (
-            [f"cas_cluster_type_score_{i}" for i in range(1, top_k + 1)] if cluster_label_obs_column is not None else []
-        )
-        knn_label_cols = (
-            [f"cas_knn_cell_type_label_{i}" for i in range(1, top_k + 1)] if knn_smoothing is not None else []
-        )
-        knn_name_cols = (
-            [f"cas_knn_cell_type_name_{i}" for i in range(1, top_k + 1)] if knn_smoothing is not None else []
-        )
-        knn_score_cols = (
-            [f"cas_knn_cell_type_score_{i}" for i in range(1, top_k + 1)] if knn_smoothing is not None else []
-        )
-        all_cols = [
-            c
-            for c in label_cols
-            + name_cols
-            + score_cols
-            + cluster_label_cols
-            + cluster_name_cols
-            + cluster_score_cols
-            + knn_label_cols
-            + knn_name_cols
-            + knn_score_cols
-            if c in adata.obs.columns
-        ]
+        all_cols = [c for c in inference_cols if c in adata.obs.columns]
         df = pd.DataFrame(adata.obs[all_cols], index=adata.obs.index)
         result["inferred_labels_path"] = str(_save_inferred_labels(df, output_dir_path))
 
@@ -282,19 +248,13 @@ def annotate(
     "--infer-labels/--no-infer-labels",
     default=False,
     show_default=True,
-    help="Run postprocessing to infer top-k cell type labels and save inferred_labels.csv.",
+    help="Run postprocessing to infer cell type labels and save inferred_labels.csv.",
 )
 @click.option(
     "--min-acceptable-score",
     default=0.2,
     show_default=True,
     help="Minimum score for a cell type call to be included. Used when --infer-labels is set.",
-)
-@click.option(
-    "--top-k",
-    default=3,
-    show_default=True,
-    help="Number of top cell type calls per cell. Used when --infer-labels is set.",
 )
 @click.option(
     "--save-metadata/--no-save-metadata",
@@ -325,13 +285,6 @@ def annotate(
     type=click.IntRange(min=0),
     help="Run kNN-based CAS score smoothing with this many query-cell neighbors and include results in inferred_labels.csv.",
 )
-@click.option(
-    "--shortest-path/--longest-path",
-    "use_shortest_path",
-    default=False,
-    show_default=True,
-    help="Rank top-k calls by shortest or longest ontology path depth. Used with --infer-labels, --cluster-label, --knn-smoothing.",
-)
 def annotate_command(
     input_path: str,
     output_dir: str,
@@ -346,13 +299,11 @@ def annotate_command(
     weighting_prefactor: float,
     infer_labels: bool,
     min_acceptable_score: float,
-    top_k: int,
     save_metadata: bool,
     save_ontology_resource: bool,
     output_h5ad: t.Optional[str],
     cluster_label: t.Optional[str],
     knn_smoothing: t.Optional[int],
-    use_shortest_path: bool,
 ) -> None:
     """Annotate a single-cell dataset using the CAS ontology-aware strategy."""
     if cas_api_token is None:
@@ -377,13 +328,11 @@ def annotate_command(
         weighting_prefactor=weighting_prefactor,
         infer_labels=infer_labels,
         min_acceptable_score=min_acceptable_score,
-        top_k=top_k,
         save_metadata=save_metadata,
         save_ontology_resource=save_ontology_resource,
         output_h5ad=output_h5ad,
         cluster_label_obs_column=cluster_label,
         knn_smoothing=knn_smoothing,
-        use_shortest_path=use_shortest_path,
     )
 
     click.echo(f"Saved ontology response → {result['ontology_response_path']}")

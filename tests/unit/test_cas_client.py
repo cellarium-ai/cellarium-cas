@@ -15,6 +15,7 @@ from parameterized import parameterized
 
 from cellarium.cas import constants, exceptions
 from cellarium.cas.client import CASClient
+from cellarium.cas.postprocessing.cell_ontology.granularity_cache import CellGranularityCache
 from tests.unit.test_utils import async_context_manager_decorator
 
 TEST_TOKEN = "test_token"
@@ -51,6 +52,13 @@ TEST_ONTOLOGY_RESOURCE = {
         "CL:0000540": 2,
         "CL:0000404": 2,
     },
+}
+
+TEST_GRANULARITY_RESOURCE = {
+    "CL:0000000": {"l1": "CL:0000000", "l2": None, "l3": None, "l4": None},
+    "CL:0000255": {"l1": "CL:0000000", "l2": "CL:0000255", "l3": None, "l4": None},
+    "CL:0000404": {"l1": "CL:0000000", "l2": "CL:0000255", "l3": "CL:0000404", "l4": None},
+    "CL:0000540": {"l1": "CL:0000000", "l2": "CL:0000255", "l3": "CL:0000404", "l4": "CL:0000540"},
 }
 
 NP_RANDOM_STATE = np.random.RandomState(0)
@@ -471,6 +479,16 @@ class TestCasClient:
             response_body=TEST_ONTOLOGY_RESOURCE,
         )
 
+    def __mock_cell_granularity_resource(self):
+        """
+        Mocks the GET call for the curated cell granularity resource endpoint.
+        """
+        self.__mock_response(
+            url=f"{TEST_URL}/api/cellarium-general/cell-granularity-resource/{TEST_ONTOLOGY_RESOURCE_NAME}",
+            status_code=200,
+            response_body=TEST_GRANULARITY_RESOURCE,
+        )
+
     def test_insert_ontology_aware_response(self):
         num_cells = 10
         self.__mock_constructor_calls()
@@ -507,6 +525,151 @@ class TestCasClient:
             headers=ANY,
         )
 
+    def test_granularity_cache_is_reused(self):
+        """Verify that get_cell_granularity_resource is called once when _get_granularity_cache is called twice."""
+        self.__mock_constructor_calls()
+        self.__mock_cell_granularity_resource()
+
+        cas_client = CASClient(api_token=TEST_TOKEN, api_url=TEST_URL)
+        cache1 = cas_client._get_granularity_cache(TEST_ONTOLOGY_RESOURCE_NAME)
+        cache2 = cas_client._get_granularity_cache(TEST_ONTOLOGY_RESOURCE_NAME)
+
+        assert cache1 is cache2
+        verify(requests, times=1).get(
+            url=f"{TEST_URL}/api/cellarium-general/cell-granularity-resource/{TEST_ONTOLOGY_RESOURCE_NAME}",
+            headers=ANY,
+        )
+
+    def test_granularity_cache_override_for_tests_skips_api(self):
+        """Verify a preloaded granularity cache is used without calling the granularity endpoint."""
+        self.__mock_constructor_calls()
+
+        cas_client = CASClient(api_token=TEST_TOKEN, api_url=TEST_URL)
+        override = CellGranularityCache(TEST_GRANULARITY_RESOURCE)
+        cas_client._granularity_cache[TEST_ONTOLOGY_RESOURCE_NAME] = override
+
+        assert cas_client._get_granularity_cache(TEST_ONTOLOGY_RESOURCE_NAME) is override
+        verify(requests, times=0).get(
+            url=f"{TEST_URL}/api/cellarium-general/cell-granularity-resource/{TEST_ONTOLOGY_RESOURCE_NAME}",
+            headers=ANY,
+        )
+
+    def test_compute_annotation_levels_single(self):
+        num_cells = 10
+        self.__mock_constructor_calls()
+        self.__mock_annotate_matrix_cell_type_ontology_aware_strategy_calls(num_cells=num_cells)
+        self.__mock_cell_ontology_resource()
+        self.__mock_cell_granularity_resource()
+
+        cas_client = CASClient(api_token=TEST_TOKEN, api_url=TEST_URL)
+        adata = self.__mock_anndata_matrix(num_cells=num_cells)
+        response = cas_client.annotate_matrix_cell_type_ontology_aware_strategy(matrix=adata, chunk_size=10)
+        cas_client.insert_ontology_aware_response(response, adata)
+        cas_client.compute_annotation_levels_single(adata=adata, min_acceptable_score=0.2)
+
+        for k in range(1, 5):
+            assert f"cas_annotation_score_{k}" in adata.obs
+            assert f"cas_annotation_name_{k}" in adata.obs
+            assert f"cas_annotation_label_{k}" in adata.obs
+        assert adata.obs["cas_annotation_name_1"].iloc[0] == "CL:0000540"
+        assert not [c for c in adata.obs.columns if c.startswith("cas_annotation_") and c.endswith("_5")]
+        assert len(adata.obs) == num_cells
+
+    def test_compute_annotation_levels_cluster(self):
+        import pandas as pd
+
+        num_cells = 10
+        self.__mock_constructor_calls()
+        self.__mock_annotate_matrix_cell_type_ontology_aware_strategy_calls(num_cells=num_cells)
+        self.__mock_cell_ontology_resource()
+        self.__mock_cell_granularity_resource()
+
+        cas_client = CASClient(api_token=TEST_TOKEN, api_url=TEST_URL)
+        adata = self.__mock_anndata_matrix(num_cells=num_cells)
+        # add a categorical cluster_label column required by compute_annotation_levels_cluster
+        adata.obs["cluster_label"] = pd.Categorical(["A"] * 5 + ["B"] * 5)
+
+        response = cas_client.annotate_matrix_cell_type_ontology_aware_strategy(matrix=adata, chunk_size=10)
+        cas_client.insert_ontology_aware_response(response, adata)
+        cas_client.compute_annotation_levels_cluster(
+            adata=adata,
+            min_acceptable_score=0.2,
+            cluster_label_obs_column="cluster_label",
+            obs_prefix="cas_annotation_cluster",
+        )
+
+        for k in range(1, 5):
+            assert f"cas_annotation_cluster_score_{k}" in adata.obs
+            assert f"cas_annotation_cluster_name_{k}" in adata.obs
+            assert f"cas_annotation_cluster_label_{k}" in adata.obs
+
+    def test_compute_annotation_levels_knn(self):
+        from sklearn.neighbors import NearestNeighbors
+
+        num_cells = 10
+        k_neighbors = 3
+        self.__mock_constructor_calls()
+        self.__mock_annotate_matrix_cell_type_ontology_aware_strategy_calls(num_cells=num_cells)
+        self.__mock_cell_ontology_resource()
+        self.__mock_cell_granularity_resource()
+
+        cas_client = CASClient(api_token=TEST_TOKEN, api_url=TEST_URL)
+        adata = self.__mock_anndata_matrix(num_cells=num_cells)
+        # build a scanpy-style kNN graph (self excluded) so the unit test does not depend on scanpy
+        nn = NearestNeighbors(n_neighbors=k_neighbors + 1).fit(adata.X)
+        distances, indices = nn.kneighbors(adata.X, return_distance=True)
+        rows = np.repeat(np.arange(num_cells), k_neighbors)
+        cols = indices[:, 1:].ravel()  # drop self
+        data = distances[:, 1:].ravel()
+        adata.obsp["distances"] = sp.csr_matrix((data, (rows, cols)), shape=(num_cells, num_cells))
+
+        response = cas_client.annotate_matrix_cell_type_ontology_aware_strategy(matrix=adata, chunk_size=10)
+        cas_client.insert_ontology_aware_response(response, adata)
+        cas_client.compute_annotation_levels_knn(
+            adata=adata,
+            min_acceptable_score=0.2,
+            k_neighbors=k_neighbors,
+            obs_prefix="cas_annotation_knn",
+        )
+
+        for k in range(1, 5):
+            assert f"cas_annotation_knn_score_{k}" in adata.obs
+            assert f"cas_annotation_knn_name_{k}" in adata.obs
+            assert f"cas_annotation_knn_label_{k}" in adata.obs
+        # single-cell resolution: one refined annotation per cell
+        assert len(adata.obs) == num_cells
+        assert adata.obs["cas_annotation_knn_label_1"].notna().all()
+        assert adata.obs["cas_annotation_knn_score_1"].notna().all()
+
+        with pytest.raises(ValueError, match="Requested k_neighbors=4"):
+            cas_client.compute_annotation_levels_knn(
+                adata=adata,
+                min_acceptable_score=0.2,
+                k_neighbors=4,
+            )
+
+    def test_compute_annotation_levels_knn_requires_graph_when_flag_false(self):
+        num_cells = 10
+        self.__mock_constructor_calls()
+        self.__mock_annotate_matrix_cell_type_ontology_aware_strategy_calls(num_cells=num_cells)
+        self.__mock_cell_ontology_resource()
+        self.__mock_cell_granularity_resource()
+
+        cas_client = CASClient(api_token=TEST_TOKEN, api_url=TEST_URL)
+        adata = self.__mock_anndata_matrix(num_cells=num_cells)
+        # no obsp['distances'] precomputed
+        assert "distances" not in adata.obsp
+
+        response = cas_client.annotate_matrix_cell_type_ontology_aware_strategy(matrix=adata, chunk_size=10)
+        cas_client.insert_ontology_aware_response(response, adata)
+        with pytest.raises(ValueError):
+            cas_client.compute_annotation_levels_knn(
+                adata=adata,
+                min_acceptable_score=0.2,
+                k_neighbors=3,
+                compute_neighbors_if_missing=False,
+            )
+
     def test_compute_most_granular_top_k_calls_single(self):
         num_cells = 10
         self.__mock_constructor_calls()
@@ -517,7 +680,8 @@ class TestCasClient:
         adata = self.__mock_anndata_matrix(num_cells=num_cells)
         response = cas_client.annotate_matrix_cell_type_ontology_aware_strategy(matrix=adata, chunk_size=10)
         cas_client.insert_ontology_aware_response(response, adata)
-        cas_client.compute_most_granular_top_k_calls_single(adata=adata, min_acceptable_score=0.2, top_k=3)
+        with pytest.warns(DeprecationWarning):
+            cas_client.compute_most_granular_top_k_calls_single(adata=adata, min_acceptable_score=0.2, top_k=3)
 
         for k in range(1, 4):
             assert f"cas_cell_type_score_{k}" in adata.obs

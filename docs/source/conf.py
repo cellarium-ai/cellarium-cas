@@ -55,7 +55,7 @@ rst_epilog = """
 """
 
 intersphinx_mapping = {
-    "anndata": ("https://anndata.readthedocs.io/en/stable/", None),
+    "anndata": ("https://anndata.readthedocs.io/en/latest/", None),
 }
 
 # -- Options for HTML output -------------------------------------------------
