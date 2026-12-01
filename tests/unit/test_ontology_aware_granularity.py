@@ -208,7 +208,9 @@ def test_terms_absent_from_lookup_or_with_depth_zero_are_excluded():
 def test_no_eligible_candidate_returns_missing_call():
     call = _select({"CL:0000004": 0.1})
     assert call is MISSING_GRANULARITY_CELL_TYPE_CALL
-    assert call.score is None and call.cl_name is None and call.level_scores == {}
+    assert call.score is None
+    assert call.cl_name is None
+    assert call.level_scores == {}
 
 
 def test_deterministic_tie_break_by_cl_name():

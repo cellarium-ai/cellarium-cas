@@ -519,7 +519,7 @@ MISSING_GRANULARITY_CELL_TYPE_CALL = GranularityCellTypeCall(
     score=None,
     cl_name=None,
     label=None,
-    levels={level: None for level in GRANULARITY_LEVELS},
+    levels=dict.fromkeys(GRANULARITY_LEVELS),
 )
 
 

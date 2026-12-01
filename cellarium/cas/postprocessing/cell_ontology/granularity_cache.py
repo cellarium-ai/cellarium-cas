@@ -69,5 +69,5 @@ class CellGranularityCache:
         """
         levels = self.granularity_dict.get(cl_name)
         if levels is None:
-            return {level: None for level in GRANULARITY_LEVELS}
+            return dict.fromkeys(GRANULARITY_LEVELS)
         return dict(levels)
