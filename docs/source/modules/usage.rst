@@ -123,7 +123,7 @@ Pass ``fill_missing_levels=False`` to leave L4 null too. When no eligible term
 exists, all columns are ``None`` rather than a fabricated root-cell prediction.
 
 Deprecated top-k API
-~~~~~~~~~~~~~~~~~~~~
+--------------------
 
 ``compute_most_granular_top_k_calls_single``, ``compute_most_granular_top_k_calls_cluster`` and
 ``compute_most_granular_top_k_calls_knn`` emit a ``DeprecationWarning``. The superseded
