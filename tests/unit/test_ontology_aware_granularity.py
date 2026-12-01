@@ -187,6 +187,7 @@ def test_deeper_candidate_wins_over_higher_scoring_shallow_candidate():
 def test_highest_score_wins_within_same_curated_depth():
     assert _select({"CL:0000004": 0.4, "CL:0000005": 0.8}).cl_name == "CL:0000005"
 
+
 def test_longest_path_depth_wins_within_curated_depth_before_score():
     cl = _make_cl()
     cl._longest_path_lengths.update({"CL:0000001": 20, "CL:0000004": 3, "CL:0000005": 5})
