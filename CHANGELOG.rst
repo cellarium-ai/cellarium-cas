@@ -21,6 +21,24 @@ and this project adheres to `Semantic Versioning <https://semver.org/spec/v2.0.0
   Fixed
   ~~~~~
 
+Unreleased
+----------
+
+Added
+~~~~~
+- Selection flavors for cell type calls: ``depth`` (default, unchanged), ``depth_levels``, ``greedy``,
+  ``beam_endpoint`` and ``beam_path_mean`` (``--beam-width``). Non-baseline flavors write the curated levels
+  into four ranked slots (``*_1`` = L4 ... ``*_4`` = L1), available through ``CASClient.compute_most_granular_top_k_calls_*``,
+  ``cellarium-cas annotate`` and the new offline ``cellarium-cas postprocess``.
+- ``fill_missing_levels`` (``--fill-missing-levels/--no-fill-missing-levels``) for the level flavors: an empty
+  slot takes the nearest coarser non-empty slot (name, label and score of that term). The default is ``True``;
+  ``--no-fill-missing-levels`` leaves empty slots null (written as empty cells in ``inferred_labels.csv``). The setting is recorded in
+  ``metadata.json`` and ``adata.uns``.
+- ``cellarium-cas postprocess --model-name`` (``postprocess(model_name=...)``) writes ``model_name`` to the output
+  ``metadata.json``; without it the source value is kept.
+- ``depth`` now runs on the same group/selector/writer code as the other flavors; ``depth_legacy`` keeps the
+  previous implementation temporarily so the two can be compared.
+
 1.9.1 - 2026-11-18
 ------------------
 

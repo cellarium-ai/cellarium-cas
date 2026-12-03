@@ -14,17 +14,20 @@ from pathlib import Path
 
 import click
 
-from cellarium.cas import constants
+from cellarium.cas import constants, version
+from cellarium.cas.cli._io import save_granularity_resource as _save_granularity_resource
 from cellarium.cas.cli._io import save_inferred_labels as _save_inferred_labels
 from cellarium.cas.cli._io import save_metadata as _save_metadata
 from cellarium.cas.cli._io import save_ontology_resource as _save_ontology_resource
 from cellarium.cas.cli._io import save_ontology_response as _save_ontology_response
+from cellarium.cas.cli._postprocess_impl import postprocessing_metadata, run_label_inference
 from cellarium.cas.client import (
     CHUNK_SIZE_ANNOTATE_DEFAULT,
     DEFAULT_PRUNE_THRESHOLD,
     DEFAULT_WEIGHTING_PREFACTOR,
     CASClient,
 )
+from cellarium.cas.postprocessing.flavors import FlavorConfig, SelectionFlavor
 
 _COUNT_MATRIX_CHOICES = {v.value: v for v in constants.CountMatrixInput}
 
@@ -43,13 +46,16 @@ def annotate(
     weighting_prefactor: float = DEFAULT_WEIGHTING_PREFACTOR,
     infer_labels: bool = False,
     min_acceptable_score: float = 0.2,
-    top_k: int = 3,
+    top_k: t.Optional[int] = None,
     save_metadata: bool = True,
     save_ontology_resource: bool = True,
     output_h5ad: t.Optional[str] = None,
     cluster_label_obs_column: t.Optional[str] = None,
     knn_smoothing: t.Optional[int] = None,
     use_shortest_path: bool = False,
+    flavor: str = SelectionFlavor.DEPTH.value,
+    beam_width: t.Optional[int] = None,
+    fill_missing_levels: t.Optional[bool] = None,
 ) -> t.Dict[str, t.Any]:
     """
     Annotate a single-cell dataset using the CAS ontology-aware strategy and save outputs to disk.
@@ -70,7 +76,8 @@ def annotate(
     :param weighting_prefactor: Weighting prefactor controlling neighbor distance weight decay.
     :param infer_labels: If ``True``, run postprocessing and save ``inferred_labels.csv``.
     :param min_acceptable_score: Minimum score for a cell type call. Used when ``infer_labels=True``.
-    :param top_k: Number of top cell type calls per cell. Used when ``infer_labels=True``.
+    :param top_k: Number of top cell type calls per cell (``depth`` flavor only; default 3). The level
+        flavors always write 4 ranked slots (L4 to L1).
     :param save_metadata: If ``True``, save ``metadata.json`` with run provenance info.
     :param save_ontology_resource: If ``True``, save ``ontology_resource.json`` for offline benchmarking.
     :param output_h5ad: If provided, insert CAS annotations into ``adata`` and save it as an ``.h5ad`` file at this path.
@@ -81,14 +88,28 @@ def annotate(
         include ``cas_knn_cell_type_*`` columns in ``inferred_labels.csv``. Results are also written to the h5ad
         when ``output_h5ad`` is set.
     :param use_shortest_path: Rank top-k calls by shortest (True) or longest (False) ontology path depth.
+        Only valid for the ``depth`` and ``depth_levels`` flavors.
+    :param flavor: Call selection flavor: ``depth`` (default, top-k by ontology depth), ``depth_levels``, ``greedy``,
+        ``beam_endpoint`` or ``beam_path_mean``. Every flavor except ``depth`` selects one call and
+        writes its curated levels into ranked slots ``_1`` (L4) to ``_4`` (L1).
+    :param beam_width: Global beam frontier size (positive integer) for the beam flavors; default 5.
+    :param fill_missing_levels: Level flavors only; an empty slot takes the nearest coarser non-empty slot;
+        default ``True`` (``False`` leaves empty slots null).
 
     :returns: Dict of paths written:
         ``output_dir``, ``ontology_response_path``, and optionally
-        ``ontology_resource_path``, ``inferred_labels_path``, ``metadata_path``, ``output_h5ad_path``.
+        ``ontology_resource_path``, ``granularity_resource_path``, ``inferred_labels_path``, ``metadata_path``,
+        ``output_h5ad_path``.
     """
-    import pandas as pd
-
     from cellarium.cas._io import read_h5_or_h5ad
+
+    config = FlavorConfig(
+        flavor=flavor,
+        beam_width=beam_width,
+        use_shortest_path=use_shortest_path,
+        fill_missing_levels=fill_missing_levels,
+    )
+    top_k = config.resolve_top_k(top_k)
 
     output_dir_path = Path(output_dir)
     output_dir_path.mkdir(parents=True, exist_ok=True)
@@ -125,81 +146,40 @@ def annotate(
 
     result["ontology_response_path"] = str(_save_ontology_response(response, output_dir_path))
 
+    run_postprocessing = infer_labels or cluster_label_obs_column is not None or knn_smoothing is not None
     ontology_resource_name: t.Optional[str] = None
-    if save_ontology_resource or infer_labels:
+    if save_ontology_resource or run_postprocessing:
         ontology_resource_name = cas._resolve_ontology_resource_name(resolved_model_name)
-        resource = cas.cas_api_service.get_cell_ontology_resource(ontology_resource_name)
-        if save_ontology_resource:
-            result["ontology_resource_path"] = str(_save_ontology_resource(resource, output_dir_path))
+    if save_ontology_resource:
+        result["ontology_resource_path"] = str(
+            _save_ontology_resource(
+                cas.cas_api_service.get_cell_ontology_resource(ontology_resource_name), output_dir_path
+            )
+        )
+        if config.writes_levels:
+            result["granularity_resource_path"] = str(
+                _save_granularity_resource(
+                    cas.cas_api_service.get_cell_granularity_resource(ontology_resource_name), output_dir_path
+                )
+            )
 
-    if infer_labels or output_h5ad is not None or cluster_label_obs_column is not None or knn_smoothing is not None:
+    if run_postprocessing or output_h5ad is not None:
         cas.insert_ontology_aware_response(response, adata)
 
-    if infer_labels:
-        cas.compute_most_granular_top_k_calls_single(
+    prefixes: t.List[str] = []
+    if run_postprocessing:
+        prefixes, labels_df = run_label_inference(
             adata=adata,
+            cl=cas._get_ontology_cache(ontology_resource_name),
+            granularity_cache=cas._get_granularity_cache(ontology_resource_name) if config.writes_levels else None,
+            config=config,
             min_acceptable_score=min_acceptable_score,
             top_k=top_k,
-            use_shortest_path=use_shortest_path,
-        )
-
-    if cluster_label_obs_column is not None:
-        cas.compute_most_granular_top_k_calls_cluster(
-            adata=adata,
-            min_acceptable_score=min_acceptable_score,
+            infer_labels=infer_labels,
             cluster_label_obs_column=cluster_label_obs_column,
-            top_k=top_k,
-            obs_prefix="cas_cluster_type",
-            use_shortest_path=use_shortest_path,
+            knn_smoothing=knn_smoothing,
         )
-
-    if knn_smoothing is not None:
-        cas.compute_most_granular_top_k_calls_knn(
-            adata=adata,
-            min_acceptable_score=min_acceptable_score,
-            k_neighbors=knn_smoothing,
-            top_k=top_k,
-            obs_prefix="cas_knn_cell_type",
-            use_shortest_path=use_shortest_path,
-        )
-
-    if infer_labels or cluster_label_obs_column is not None or knn_smoothing is not None:
-        label_cols = [f"cas_cell_type_label_{i}" for i in range(1, top_k + 1)] if infer_labels else []
-        name_cols = [f"cas_cell_type_name_{i}" for i in range(1, top_k + 1)] if infer_labels else []
-        score_cols = [f"cas_cell_type_score_{i}" for i in range(1, top_k + 1)] if infer_labels else []
-        cluster_label_cols = (
-            [f"cas_cluster_type_label_{i}" for i in range(1, top_k + 1)] if cluster_label_obs_column is not None else []
-        )
-        cluster_name_cols = (
-            [f"cas_cluster_type_name_{i}" for i in range(1, top_k + 1)] if cluster_label_obs_column is not None else []
-        )
-        cluster_score_cols = (
-            [f"cas_cluster_type_score_{i}" for i in range(1, top_k + 1)] if cluster_label_obs_column is not None else []
-        )
-        knn_label_cols = (
-            [f"cas_knn_cell_type_label_{i}" for i in range(1, top_k + 1)] if knn_smoothing is not None else []
-        )
-        knn_name_cols = (
-            [f"cas_knn_cell_type_name_{i}" for i in range(1, top_k + 1)] if knn_smoothing is not None else []
-        )
-        knn_score_cols = (
-            [f"cas_knn_cell_type_score_{i}" for i in range(1, top_k + 1)] if knn_smoothing is not None else []
-        )
-        all_cols = [
-            c
-            for c in label_cols
-            + name_cols
-            + score_cols
-            + cluster_label_cols
-            + cluster_name_cols
-            + cluster_score_cols
-            + knn_label_cols
-            + knn_name_cols
-            + knn_score_cols
-            if c in adata.obs.columns
-        ]
-        df = pd.DataFrame(adata.obs[all_cols], index=adata.obs.index)
-        result["inferred_labels_path"] = str(_save_inferred_labels(df, output_dir_path))
+        result["inferred_labels_path"] = str(_save_inferred_labels(labels_df, output_dir_path))
 
     if output_h5ad is not None:
         adata.write_h5ad(filename=output_h5ad, compression="gzip")
@@ -211,6 +191,11 @@ def annotate(
             "model_name": resolved_model_name,
             "n_cells": len(adata),
             "ontology_resource_name": ontology_resource_name,
+            "cellarium_cas_version": version.get_version(),
+            "annotation": {"prune_threshold": prune_threshold, "weighting_prefactor": weighting_prefactor},
+            "postprocessing": postprocessing_metadata(
+                config, min_acceptable_score, prefixes, cluster_label_obs_column, knn_smoothing
+            ),
         }
         result["metadata_path"] = str(_save_metadata(metadata_dict, output_dir_path))
 
@@ -292,9 +277,9 @@ def annotate(
 )
 @click.option(
     "--top-k",
-    default=3,
-    show_default=True,
-    help="Number of top cell type calls per cell. Used when --infer-labels is set.",
+    default=None,
+    type=click.IntRange(min=1),
+    help="Number of top cell type calls per cell (default 3). Only valid with --flavor depth.",
 )
 @click.option(
     "--save-metadata/--no-save-metadata",
@@ -332,6 +317,25 @@ def annotate(
     show_default=True,
     help="Rank top-k calls by shortest or longest ontology path depth. Used with --infer-labels, --cluster-label, --knn-smoothing.",
 )
+@click.option(
+    "--flavor",
+    default=SelectionFlavor.DEPTH.value,
+    show_default=True,
+    type=click.Choice([f.value for f in SelectionFlavor]),
+    help="Call selection flavor. All flavors except 'depth' write the curated levels L4..L1 into ranked slots _1.._4.",
+)
+@click.option(
+    "--beam-width",
+    default=None,
+    type=click.IntRange(min=1),
+    help="Global beam frontier size for beam flavors (default 5). Rejected for other flavors.",
+)
+@click.option(
+    "--fill-missing-levels/--no-fill-missing-levels",
+    default=None,
+    help="Level flavors: an empty slot takes the nearest coarser non-empty slot (default: fill; --no-fill-missing-levels leaves null). "
+    "Rejected for the 'depth' flavor.",
+)
 def annotate_command(
     input_path: str,
     output_dir: str,
@@ -346,13 +350,16 @@ def annotate_command(
     weighting_prefactor: float,
     infer_labels: bool,
     min_acceptable_score: float,
-    top_k: int,
+    top_k: t.Optional[int],
     save_metadata: bool,
     save_ontology_resource: bool,
     output_h5ad: t.Optional[str],
     cluster_label: t.Optional[str],
     knn_smoothing: t.Optional[int],
     use_shortest_path: bool,
+    flavor: str,
+    beam_width: t.Optional[int],
+    fill_missing_levels: t.Optional[bool],
 ) -> None:
     """Annotate a single-cell dataset using the CAS ontology-aware strategy."""
     if cas_api_token is None:
@@ -384,6 +391,9 @@ def annotate_command(
         cluster_label_obs_column=cluster_label,
         knn_smoothing=knn_smoothing,
         use_shortest_path=use_shortest_path,
+        flavor=flavor,
+        beam_width=beam_width,
+        fill_missing_levels=fill_missing_levels,
     )
 
     click.echo(f"Saved ontology response → {result['ontology_response_path']}")

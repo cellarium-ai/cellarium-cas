@@ -1,4 +1,5 @@
 # classes
+from .cell_ontology.granularity_cache import CellGranularityCache
 from .cell_type_summary_statistics import (
     get_interpolated_cell_type_colors,
     reduce_cas_cell_type_summary_statistics_response_by_majority_vote_per_cluster,
@@ -7,6 +8,13 @@ from .cell_type_summary_statistics import (
     reduce_cas_query_result_by_majority_vote,
 )
 from .common import get_obs_indices_for_cluster
+from .flavored_calls import (
+    CAS_POSTPROCESSING_ANNDATA_UNS_KEY,
+    compute_flavored_calls_cluster,
+    compute_flavored_calls_knn,
+    compute_flavored_calls_single,
+)
+from .flavors import FlavorConfig, SelectionFlavor
 
 # constants
 # methods
@@ -40,6 +48,14 @@ __all__ = [
     "convert_aggregated_cell_ontology_scores_to_rooted_tree",
     "generate_phyloxml_from_scored_cell_ontology_tree",
     "get_obs_indices_for_cluster",
+    # flavors
+    "CellGranularityCache",
+    "FlavorConfig",
+    "SelectionFlavor",
+    "compute_flavored_calls_single",
+    "compute_flavored_calls_cluster",
+    "compute_flavored_calls_knn",
+    "CAS_POSTPROCESSING_ANNDATA_UNS_KEY",
     # ontology aware
     "get_most_granular_top_k_calls",
     "compute_most_granular_top_k_calls_single",

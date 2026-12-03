@@ -19,8 +19,10 @@ from cellarium.cas.logging import logger
 from cellarium.cas.service import action_context_manager
 
 from . import _io, constants, exceptions, models, preprocessing, service, settings, version
-from .postprocessing import ontology_aware as _pp_ontology_aware
+from .postprocessing import call_dispatch as _pp_call_dispatch
 from .postprocessing.cell_ontology.cell_ontology_cache import CellOntologyCache
+from .postprocessing.cell_ontology.granularity_cache import CellGranularityCache
+from .postprocessing.flavors import FlavorConfig, SelectionFlavor
 from .postprocessing.ontology_aware import CAS_METADATA_ANNDATA_UNS_KEY, insert_cas_ontology_aware_response_into_adata
 
 
@@ -102,6 +104,7 @@ class CASClient:
         self.feature_schemas = self.cas_api_service.get_feature_schemas()
         self._feature_schemas_cache = {}
         self._ontology_cache: t.Dict[str, t.Any] = {}
+        self._granularity_cache: t.Dict[str, CellGranularityCache] = {}
 
         self.num_attempts_per_chunk = num_attempts_per_chunk
         self.__print(f"Authenticated in Cellarium CAS server v. {application_info['application_version']}")
@@ -126,12 +129,35 @@ class CASClient:
             )
         return ontological_columns[0]["ontology_resource_name"]
 
+    def _get_cached_resource(
+        self,
+        cache: t.Dict[str, t.Any],
+        resource_name: str,
+        fetch_resource: t.Callable[[str], t.Dict[str, t.Any]],
+        build_cache: t.Callable[[t.Dict[str, t.Any]], t.Any],
+    ) -> t.Any:
+        """Return a cached resource, loading and constructing it on first use."""
+        if resource_name not in cache:
+            cache[resource_name] = build_cache(fetch_resource(resource_name))
+        return cache[resource_name]
+
     def _get_ontology_cache(self, ontology_resource_name: str) -> CellOntologyCache:
         """Fetch and cache a CellOntologyCache for the given resource name."""
-        if ontology_resource_name not in self._ontology_cache:
-            resource = self.cas_api_service.get_cell_ontology_resource(ontology_resource_name)
-            self._ontology_cache[ontology_resource_name] = CellOntologyCache(resource)
-        return self._ontology_cache[ontology_resource_name]
+        return self._get_cached_resource(
+            cache=self._ontology_cache,
+            resource_name=ontology_resource_name,
+            fetch_resource=self.cas_api_service.get_cell_ontology_resource,
+            build_cache=CellOntologyCache,
+        )
+
+    def _get_granularity_cache(self, resource_name: str) -> CellGranularityCache:
+        """Fetch and cache a CellGranularityCache for the given resource name."""
+        return self._get_cached_resource(
+            cache=self._granularity_cache,
+            resource_name=resource_name,
+            fetch_resource=self.cas_api_service.get_cell_granularity_resource,
+            build_cache=CellGranularityCache,
+        )
 
     def insert_ontology_aware_response(
         self,
@@ -153,35 +179,67 @@ class CASClient:
             cas_ontology_aware_response, adata, cl=cl, ontology_resource_name=resource_name
         )
 
-    def compute_most_granular_top_k_calls_single(
+    def _prepare_postprocessing(
         self,
         adata: "anndata.AnnData",
-        min_acceptable_score: float,
-        top_k: int = 3,
-        obs_prefix: str = "cas_cell_type",
-        use_shortest_path: bool = False,
-    ) -> None:
+        flavor: t.Union[SelectionFlavor, str],
+        beam_width: t.Optional[int],
+        use_shortest_path: bool,
+        fill_missing_levels: t.Optional[bool],
+    ) -> t.Tuple[FlavorConfig, CellOntologyCache, t.Optional[CellGranularityCache]]:
         """
-        Assign the most granular top-k cell type calls to individual cells in ``adata.obs``.
+        Validate the flavor options and load the resources the flavor needs.
 
-        :param adata: AnnData object with ``cas_cl_scores`` already inserted via :meth:`insert_ontology_aware_response`.
-        :param min_acceptable_score: Minimum evidence score for a cell type call to be considered.
-        :param top_k: Number of top calls to make per cell.
-        :param obs_prefix: Prefix for the ``.obs`` columns to write results into.
-        :param use_shortest_path: Whether to use shortest (True) or longest (False) path depth for ranking.
+        :returns: ``(config, ontology cache, granularity cache or None for the depth flavor)``.
         """
+        config = FlavorConfig(
+            flavor=flavor,
+            beam_width=beam_width,
+            use_shortest_path=use_shortest_path,
+            fill_missing_levels=fill_missing_levels,
+        )
         resource_name = (
             adata.uns.get(CAS_METADATA_ANNDATA_UNS_KEY, {}).get("ontology_resource_name")
             or self._resolve_ontology_resource_name()
         )
-        cl = self._get_ontology_cache(resource_name)
-        _pp_ontology_aware.compute_most_granular_top_k_calls_single(
-            adata=adata,
-            cl=cl,
-            min_acceptable_score=min_acceptable_score,
-            top_k=top_k,
-            obs_prefix=obs_prefix,
-            use_shortest_path=use_shortest_path,
+        granularity_cache = self._get_granularity_cache(resource_name) if config.writes_levels else None
+        return config, self._get_ontology_cache(resource_name), granularity_cache
+
+    def compute_most_granular_top_k_calls_single(
+        self,
+        adata: "anndata.AnnData",
+        min_acceptable_score: float,
+        top_k: t.Optional[int] = None,
+        obs_prefix: str = "cas_cell_type",
+        use_shortest_path: bool = False,
+        flavor: t.Union[SelectionFlavor, str] = SelectionFlavor.DEPTH,
+        beam_width: t.Optional[int] = None,
+        fill_missing_levels: t.Optional[bool] = None,
+    ) -> None:
+        """
+        Assign the most granular cell type calls to individual cells in ``adata.obs``.
+
+        With the default ``depth`` flavor this writes the top-k calls ranked by ontology depth. Any other flavor
+        selects one endpoint and writes its curated levels into four ranked slots, ``{obs_prefix}_*_1`` (L4, most
+        granular) to ``{obs_prefix}_*_4`` (L1, coarsest).
+
+        :param adata: AnnData object with ``cas_cl_scores`` already inserted via :meth:`insert_ontology_aware_response`.
+        :param min_acceptable_score: Minimum evidence score (``>=``) for a cell type call to be considered.
+        :param top_k: Number of top calls (``depth`` only; default 3; level flavors always write 4 slots). The level flavors always write 4 slots.
+        :param obs_prefix: Prefix for the ``.obs`` columns to write results into.
+        :param use_shortest_path: Shortest (True) or longest (False) path depth for ranking (``depth``/``depth_levels``).
+        :param flavor: One of :class:`SelectionFlavor`: ``depth``, ``depth_levels``, ``greedy``, ``beam_endpoint``,
+            ``beam_path_mean``.
+        :param beam_width: Beam flavors only; positive global frontier size (default 5).
+        :param fill_missing_levels: Level flavors only; an empty slot takes the nearest coarser non-empty slot
+            (default True; False leaves empty slots null).
+        :raises ValueError: On options incompatible with the flavor.
+        """
+        config, cl, granularity_cache = self._prepare_postprocessing(
+            adata, flavor, beam_width, use_shortest_path, fill_missing_levels
+        )
+        _pp_call_dispatch.compute_calls_single(
+            adata, cl, granularity_cache, min_acceptable_score, config, top_k=top_k, obs_prefix=obs_prefix
         )
 
     def compute_most_granular_top_k_calls_cluster(
@@ -189,33 +247,42 @@ class CASClient:
         adata: "anndata.AnnData",
         min_acceptable_score: float,
         cluster_label_obs_column: str,
-        top_k: int = 3,
+        top_k: t.Optional[int] = None,
         obs_prefix: str = "cas_cell_type",
         use_shortest_path: bool = False,
+        flavor: t.Union[SelectionFlavor, str] = SelectionFlavor.DEPTH,
+        beam_width: t.Optional[int] = None,
+        fill_missing_levels: t.Optional[bool] = None,
     ) -> None:
         """
-        Assign the most granular top-k cell type calls per cluster in ``adata.obs``.
+        Assign the most granular cell type calls per cluster in ``adata.obs``.
+
+        Flavor semantics as in :meth:`compute_most_granular_top_k_calls_single`.
 
         :param adata: AnnData object with ``cas_cl_scores`` already inserted via :meth:`insert_ontology_aware_response`.
-        :param min_acceptable_score: Minimum evidence score for a cell type call to be considered.
+        :param min_acceptable_score: Minimum evidence score (``>=``) for a cell type call to be considered.
         :param cluster_label_obs_column: The ``.obs`` column name containing cluster labels.
-        :param top_k: Number of top calls to make per cluster.
+        :param top_k: Number of top calls (``depth`` only; default 3; level flavors always write 4 slots).
         :param obs_prefix: Prefix for the ``.obs`` columns to write results into.
-        :param use_shortest_path: Whether to use shortest (True) or longest (False) path depth for ranking.
+        :param use_shortest_path: Shortest (True) or longest (False) path depth for ranking (``depth``/``depth_levels``).
+        :param flavor: Selection flavor.
+        :param beam_width: Beam flavors only; positive global frontier size (default 5).
+        :param fill_missing_levels: Level flavors only; an empty slot takes the nearest coarser non-empty slot
+            (default True; False leaves empty slots null).
+        :raises ValueError: On options incompatible with the flavor.
         """
-        resource_name = (
-            adata.uns.get(CAS_METADATA_ANNDATA_UNS_KEY, {}).get("ontology_resource_name")
-            or self._resolve_ontology_resource_name()
+        config, cl, granularity_cache = self._prepare_postprocessing(
+            adata, flavor, beam_width, use_shortest_path, fill_missing_levels
         )
-        cl = self._get_ontology_cache(resource_name)
-        _pp_ontology_aware.compute_most_granular_top_k_calls_cluster(
-            adata=adata,
-            cl=cl,
-            min_acceptable_score=min_acceptable_score,
+        _pp_call_dispatch.compute_calls_cluster(
+            adata,
+            cl,
+            granularity_cache,
+            min_acceptable_score,
+            config,
             cluster_label_obs_column=cluster_label_obs_column,
             top_k=top_k,
             obs_prefix=obs_prefix,
-            use_shortest_path=use_shortest_path,
         )
 
     def compute_most_granular_top_k_calls_knn(
@@ -225,46 +292,53 @@ class CASClient:
         k_neighbors: int = 5,
         representation_obsm_key: t.Optional[str] = None,
         compute_neighbors_if_missing: bool = True,
-        top_k: int = 3,
+        top_k: t.Optional[int] = None,
         obs_prefix: str = "cas_knn_cell_type",
         use_shortest_path: bool = False,
+        flavor: t.Union[SelectionFlavor, str] = SelectionFlavor.DEPTH,
+        beam_width: t.Optional[int] = None,
+        fill_missing_levels: t.Optional[bool] = None,
     ) -> None:
         """
-        Assign the most granular top-k cell type calls per kNN neighborhood in ``adata.obs``.
+        Assign the most granular cell type calls per kNN neighborhood in ``adata.obs``.
 
         Keeps single-cell resolution: for each cell its CAS scores are aggregated over the cell plus its
         ``k_neighbors`` nearest query-cell neighbors. Requires ``cas_cl_scores`` inserted in ``adata.obsm``
-        via :meth:`insert_ontology_aware_response`.
+        via :meth:`insert_ontology_aware_response`. Flavor semantics as in
+        :meth:`compute_most_granular_top_k_calls_single`.
 
         :param adata: AnnData object with ``cas_cl_scores`` already inserted via :meth:`insert_ontology_aware_response`.
-        :param min_acceptable_score: Minimum evidence score for a cell type call to be considered.
+        :param min_acceptable_score: Minimum evidence score (``>=``) for a cell type call to be considered.
         :param k_neighbors: Number of nearest query-cell neighbors to aggregate each cell's scores over,
             in addition to the cell itself.
         :param representation_obsm_key: Optional ``adata.obsm`` key holding the query-cell representation used to
             build the kNN graph when it is missing. ``None`` uses ``adata.X``.
         :param compute_neighbors_if_missing: If True and no kNN graph is stored in ``adata.obsp['distances']``,
             compute one with ``scanpy.pp.neighbors``. Defaults to True.
-        :raises ValueError: If no graph exists and computation is disabled, or if the graph has fewer than
-            ``k_neighbors`` non-self neighbors for any cell.
-        :param top_k: Number of top calls to make per neighborhood.
+        :raises ValueError: If no graph exists and computation is disabled, if the graph has fewer than
+            ``k_neighbors`` non-self neighbors for any cell, or on options incompatible with the flavor.
+        :param top_k: Number of top calls (``depth`` only; default 3; level flavors always write 4 slots).
         :param obs_prefix: Prefix for the ``.obs`` columns to write results into.
-        :param use_shortest_path: Whether to use shortest (True) or longest (False) path depth for ranking.
+        :param use_shortest_path: Shortest (True) or longest (False) path depth for ranking (``depth``/``depth_levels``).
+        :param flavor: Selection flavor.
+        :param beam_width: Beam flavors only; positive global frontier size (default 5).
+        :param fill_missing_levels: Level flavors only; an empty slot takes the nearest coarser non-empty slot
+            (default True; False leaves empty slots null).
         """
-        resource_name = (
-            adata.uns.get(CAS_METADATA_ANNDATA_UNS_KEY, {}).get("ontology_resource_name")
-            or self._resolve_ontology_resource_name()
+        config, cl, granularity_cache = self._prepare_postprocessing(
+            adata, flavor, beam_width, use_shortest_path, fill_missing_levels
         )
-        cl = self._get_ontology_cache(resource_name)
-        _pp_ontology_aware.compute_most_granular_top_k_calls_knn(
-            adata=adata,
-            cl=cl,
-            min_acceptable_score=min_acceptable_score,
+        _pp_call_dispatch.compute_calls_knn(
+            adata,
+            cl,
+            granularity_cache,
+            min_acceptable_score,
+            config,
             k_neighbors=k_neighbors,
             representation_obsm_key=representation_obsm_key,
             compute_neighbors_if_missing=compute_neighbors_if_missing,
             top_k=top_k,
             obs_prefix=obs_prefix,
-            use_shortest_path=use_shortest_path,
         )
 
     @staticmethod
