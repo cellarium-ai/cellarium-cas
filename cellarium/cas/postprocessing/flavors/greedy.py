@@ -16,6 +16,8 @@ def select_greedy(
     """
     ontology = ScoredOntology(cl, scores_c, min_acceptable_score)
     node = ontology.root
-    while children := ontology.eligible_children(node):
+    children = ontology.eligible_children(node)
+    while children:
         node = min(children, key=lambda child: (-ontology.score(child), child))
+        children = ontology.eligible_children(node)
     return SelectedCall(name=node, score=ontology.score(node))
