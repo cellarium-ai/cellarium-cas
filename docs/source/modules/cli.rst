@@ -18,7 +18,7 @@ annotate
 
 Annotate a local ``.h5ad`` file using the CAS ontology-aware strategy and write outputs
 to a directory. The output directory will contain ``ontology_response.json``,
-``ontology_resource.json``, and ``metadata.json`` by default. Pass ``--infer-labels``
+``ontology_resource.json``, ``granularity_resource.json``, and ``metadata.json`` by default. Pass ``--infer-labels``
 to also write ``inferred_labels.csv`` with per-cell top-k cell type assignments.
 Pass ``--cluster-label`` to additionally compute cluster-level label calls. Pass
 ``--knn-smoothing K`` to smooth CAS scores for each cell over its ``K`` nearest query-cell
@@ -37,6 +37,30 @@ by shortest path depth instead (applies to ``--infer-labels``, ``--cluster-label
 
 .. click:: cellarium.cas.cli.annotate:annotate_command
    :prog: cellarium-cas annotate
+   :nested: full
+
+----
+
+postprocess
+-----------
+
+Re-run call selection offline on a saved ``annotate`` directory (no server call) and write a separate
+output directory per flavor/configuration, without re-running annotation. Benchmark aggregation groups
+by model name only, so give each flavor/configuration its own ``--model-name`` or benchmark each
+directory in its own workspace; otherwise runs sharing a model name would merge their confusion
+matrices. Level flavors need ``granularity_resource.json``, which ``annotate`` saves with
+``--save-ontology-resource``. ``--model-name`` writes a different ``model_name`` to the output
+``metadata.json``; without it the source value is kept.
+
+.. code-block:: bash
+
+    cellarium-cas postprocess \
+        --annotate-dir ./cas_output \
+        --output-dir ./cas_output_levels \
+        --flavor depth_levels
+
+.. click:: cellarium.cas.cli.postprocess:postprocess_command
+   :prog: cellarium-cas postprocess
    :nested: full
 
 ----

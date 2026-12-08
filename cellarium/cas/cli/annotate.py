@@ -15,17 +15,19 @@ from pathlib import Path
 import click
 
 from cellarium.cas import constants
+from cellarium.cas.cli._io import save_granularity_resource as _save_granularity_resource
 from cellarium.cas.cli._io import save_inferred_labels as _save_inferred_labels
 from cellarium.cas.cli._io import save_metadata as _save_metadata
 from cellarium.cas.cli._io import save_ontology_resource as _save_ontology_resource
 from cellarium.cas.cli._io import save_ontology_response as _save_ontology_response
+from cellarium.cas.cli._postprocess_impl import collect_label_frame
 from cellarium.cas.client import (
     CHUNK_SIZE_ANNOTATE_DEFAULT,
     DEFAULT_PRUNE_THRESHOLD,
     DEFAULT_WEIGHTING_PREFACTOR,
     CASClient,
 )
-from cellarium.cas.postprocessing.flavors import DEFAULT_FLAVOR, FLAVOR_NAMES, NUM_CALL_SLOTS
+from cellarium.cas.postprocessing.flavors import DEFAULT_FLAVOR, FLAVOR_NAMES
 
 _COUNT_MATRIX_CHOICES = {v.value: v for v in constants.CountMatrixInput}
 
@@ -73,7 +75,8 @@ def annotate(
     :param min_acceptable_score: Minimum score for a cell type call. Used when ``infer_labels=True``.
     :param flavor: Selection algorithm; every flavor writes four ranked slots. Used when ``infer_labels=True``.
     :param save_metadata: If ``True``, save ``metadata.json`` with run provenance info.
-    :param save_ontology_resource: If ``True``, save ``ontology_resource.json`` for offline benchmarking.
+    :param save_ontology_resource: If ``True``, save ``ontology_resource.json`` and ``granularity_resource.json``
+        for offline postprocessing.
     :param output_h5ad: If provided, insert CAS annotations into ``adata`` and save it as an ``.h5ad`` file at this path.
     :param cluster_label_obs_column: If provided, run cluster-level label inference using this ``adata.obs`` column
         and include ``cas_cluster_type_*`` columns in ``inferred_labels.csv``. Results are also written to the h5ad
@@ -86,10 +89,9 @@ def annotate(
 
     :returns: Dict of paths written:
         ``output_dir``, ``ontology_response_path``, and optionally
-        ``ontology_resource_path``, ``inferred_labels_path``, ``metadata_path``, ``output_h5ad_path``.
+        ``ontology_resource_path``, ``granularity_resource_path``, ``inferred_labels_path``, ``metadata_path``,
+        ``output_h5ad_path``.
     """
-    import pandas as pd
-
     from cellarium.cas._io import read_h5_or_h5ad
 
     output_dir_path = Path(output_dir)
@@ -133,6 +135,10 @@ def annotate(
         resource = cas.cas_api_service.get_cell_ontology_resource(ontology_resource_name)
         if save_ontology_resource:
             result["ontology_resource_path"] = str(_save_ontology_resource(resource, output_dir_path))
+            granularity_resource = cas.cas_api_service.get_cell_granularity_resource(ontology_resource_name)
+            result["granularity_resource_path"] = str(
+                _save_granularity_resource(granularity_resource, output_dir_path)
+            )
 
     if infer_labels or output_h5ad is not None or cluster_label_obs_column is not None or knn_smoothing is not None:
         cas.insert_ontology_aware_response(response, adata)
@@ -166,47 +172,14 @@ def annotate(
         )
 
     if infer_labels or cluster_label_obs_column is not None or knn_smoothing is not None:
-        label_cols = [f"cas_cell_type_label_{i}" for i in range(1, NUM_CALL_SLOTS + 1)] if infer_labels else []
-        name_cols = [f"cas_cell_type_name_{i}" for i in range(1, NUM_CALL_SLOTS + 1)] if infer_labels else []
-        score_cols = [f"cas_cell_type_score_{i}" for i in range(1, NUM_CALL_SLOTS + 1)] if infer_labels else []
-        cluster_label_cols = (
-            [f"cas_cluster_type_label_{i}" for i in range(1, NUM_CALL_SLOTS + 1)]
-            if cluster_label_obs_column is not None
-            else []
-        )
-        cluster_name_cols = (
-            [f"cas_cluster_type_name_{i}" for i in range(1, NUM_CALL_SLOTS + 1)]
-            if cluster_label_obs_column is not None
-            else []
-        )
-        cluster_score_cols = (
-            [f"cas_cluster_type_score_{i}" for i in range(1, NUM_CALL_SLOTS + 1)]
-            if cluster_label_obs_column is not None
-            else []
-        )
-        knn_label_cols = (
-            [f"cas_knn_cell_type_label_{i}" for i in range(1, NUM_CALL_SLOTS + 1)] if knn_smoothing is not None else []
-        )
-        knn_name_cols = (
-            [f"cas_knn_cell_type_name_{i}" for i in range(1, NUM_CALL_SLOTS + 1)] if knn_smoothing is not None else []
-        )
-        knn_score_cols = (
-            [f"cas_knn_cell_type_score_{i}" for i in range(1, NUM_CALL_SLOTS + 1)] if knn_smoothing is not None else []
-        )
-        all_cols = [
-            c
-            for c in label_cols
-            + name_cols
-            + score_cols
-            + cluster_label_cols
-            + cluster_name_cols
-            + cluster_score_cols
-            + knn_label_cols
-            + knn_name_cols
-            + knn_score_cols
-            if c in adata.obs.columns
-        ]
-        df = pd.DataFrame(adata.obs[all_cols], index=adata.obs.index)
+        prefixes = []
+        if infer_labels:
+            prefixes.append("cas_cell_type")
+        if cluster_label_obs_column is not None:
+            prefixes.append("cas_cluster_type")
+        if knn_smoothing is not None:
+            prefixes.append("cas_knn_cell_type")
+        df = collect_label_frame(adata=adata, prefixes=prefixes)
         result["inferred_labels_path"] = str(_save_inferred_labels(df, output_dir_path))
 
     if output_h5ad is not None:
