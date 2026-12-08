@@ -2,7 +2,7 @@ import typing as t
 
 LEVEL_KEYS = ("l1", "l2", "l3", "l4")
 UNKNOWN_LEVEL_VALUES = frozenset({"", "unknown", "none", "null"})
-Levels = tuple[t.Optional[str], t.Optional[str], t.Optional[str], t.Optional[str]]
+Levels = t.Tuple[t.Optional[str], t.Optional[str], t.Optional[str], t.Optional[str]]
 
 
 def _normalize_level_value(*, value: t.Any) -> t.Optional[str]:

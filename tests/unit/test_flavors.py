@@ -20,7 +20,6 @@ from cellarium.cas.postprocessing.cell_ontology.cell_ontology_cache import CellO
 from cellarium.cas.postprocessing.cell_ontology.granularity_cache import CellGranularityCache
 from cellarium.cas.postprocessing.flavors import (
     flavor_depth,
-    flavor_greedy,
     run_flavor,
 )
 from cellarium.cas.postprocessing.ontology_aware import (

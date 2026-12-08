@@ -136,9 +136,7 @@ def annotate(
         if save_ontology_resource:
             result["ontology_resource_path"] = str(_save_ontology_resource(resource, output_dir_path))
             granularity_resource = cas.cas_api_service.get_cell_granularity_resource(ontology_resource_name)
-            result["granularity_resource_path"] = str(
-                _save_granularity_resource(granularity_resource, output_dir_path)
-            )
+            result["granularity_resource_path"] = str(_save_granularity_resource(granularity_resource, output_dir_path))
 
     if infer_labels or output_h5ad is not None or cluster_label_obs_column is not None or knn_smoothing is not None:
         cas.insert_ontology_aware_response(response, adata)

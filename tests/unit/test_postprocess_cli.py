@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 
 import pandas as pd
@@ -17,9 +19,7 @@ def _vectors() -> dict[str, dict[str, float]]:
     }
 
 
-def _write_annotate_dir(
-    directory, *, include_granularity: bool = True, input_path: str | None = None
-):
+def _write_annotate_dir(directory, *, include_granularity: bool = True, input_path: str | None = None):
     labels = {name: f"label {name}" for name in CL_NAMES}
     response = models.CellTypeOntologyAwareResults(
         model_name="m",
@@ -68,9 +68,7 @@ def run_postprocess(annotate_dir, out, *args):
 
 def test_depth_flavor_reruns_offline(annotate_dir, tmp_path):
     labels, metadata = run_postprocess(annotate_dir, tmp_path / "depth")
-    columns = {
-        f"cas_cell_type_{field}_{slot}" for field in ("label", "name", "score") for slot in range(1, 5)
-    }
+    columns = {f"cas_cell_type_{field}_{slot}" for field in ("label", "name", "score") for slot in range(1, 5)}
     assert columns <= set(labels.columns)
     assert labels.loc["cell-0", "cas_cell_type_name_1"] == "CL:0000006"
     assert metadata["postprocessing"]["flavor"] == "depth"
@@ -180,6 +178,7 @@ class _FakeClient:
 
 def test_annotate_saves_inputs_for_offline_postprocess(tmp_path, monkeypatch):
     from anndata import AnnData
+
     from cellarium.cas.cli import annotate as annotate_module
 
     input_path = tmp_path / "input.h5ad"
