@@ -25,6 +25,7 @@ from cellarium.cas.client import (
     DEFAULT_WEIGHTING_PREFACTOR,
     CASClient,
 )
+from cellarium.cas.postprocessing.flavors import DEFAULT_FLAVOR, FLAVOR_NAMES, NUM_CALL_SLOTS
 
 _COUNT_MATRIX_CHOICES = {v.value: v for v in constants.CountMatrixInput}
 
@@ -43,7 +44,7 @@ def annotate(
     weighting_prefactor: float = DEFAULT_WEIGHTING_PREFACTOR,
     infer_labels: bool = False,
     min_acceptable_score: float = 0.2,
-    top_k: int = 3,
+    flavor: str = DEFAULT_FLAVOR,
     save_metadata: bool = True,
     save_ontology_resource: bool = True,
     output_h5ad: t.Optional[str] = None,
@@ -70,7 +71,7 @@ def annotate(
     :param weighting_prefactor: Weighting prefactor controlling neighbor distance weight decay.
     :param infer_labels: If ``True``, run postprocessing and save ``inferred_labels.csv``.
     :param min_acceptable_score: Minimum score for a cell type call. Used when ``infer_labels=True``.
-    :param top_k: Number of top cell type calls per cell. Used when ``infer_labels=True``.
+    :param flavor: Selection algorithm; every flavor writes four ranked slots. Used when ``infer_labels=True``.
     :param save_metadata: If ``True``, save ``metadata.json`` with run provenance info.
     :param save_ontology_resource: If ``True``, save ``ontology_resource.json`` for offline benchmarking.
     :param output_h5ad: If provided, insert CAS annotations into ``adata`` and save it as an ``.h5ad`` file at this path.
@@ -80,7 +81,8 @@ def annotate(
     :param knn_smoothing: If provided, run kNN-based score smoothing with this many query-cell neighbors and
         include ``cas_knn_cell_type_*`` columns in ``inferred_labels.csv``. Results are also written to the h5ad
         when ``output_h5ad`` is set.
-    :param use_shortest_path: Rank top-k calls by shortest (True) or longest (False) ontology path depth.
+    :param use_shortest_path: Rank calls by shortest (True) or longest (False) ontology path depth.
+        Affects the ``depth`` and ``depth_levels`` flavors only.
 
     :returns: Dict of paths written:
         ``output_dir``, ``ontology_response_path``, and optionally
@@ -139,7 +141,7 @@ def annotate(
         cas.compute_most_granular_top_k_calls_single(
             adata=adata,
             min_acceptable_score=min_acceptable_score,
-            top_k=top_k,
+            flavor=flavor,
             use_shortest_path=use_shortest_path,
         )
 
@@ -148,7 +150,7 @@ def annotate(
             adata=adata,
             min_acceptable_score=min_acceptable_score,
             cluster_label_obs_column=cluster_label_obs_column,
-            top_k=top_k,
+            flavor=flavor,
             obs_prefix="cas_cluster_type",
             use_shortest_path=use_shortest_path,
         )
@@ -158,32 +160,38 @@ def annotate(
             adata=adata,
             min_acceptable_score=min_acceptable_score,
             k_neighbors=knn_smoothing,
-            top_k=top_k,
+            flavor=flavor,
             obs_prefix="cas_knn_cell_type",
             use_shortest_path=use_shortest_path,
         )
 
     if infer_labels or cluster_label_obs_column is not None or knn_smoothing is not None:
-        label_cols = [f"cas_cell_type_label_{i}" for i in range(1, top_k + 1)] if infer_labels else []
-        name_cols = [f"cas_cell_type_name_{i}" for i in range(1, top_k + 1)] if infer_labels else []
-        score_cols = [f"cas_cell_type_score_{i}" for i in range(1, top_k + 1)] if infer_labels else []
+        label_cols = [f"cas_cell_type_label_{i}" for i in range(1, NUM_CALL_SLOTS + 1)] if infer_labels else []
+        name_cols = [f"cas_cell_type_name_{i}" for i in range(1, NUM_CALL_SLOTS + 1)] if infer_labels else []
+        score_cols = [f"cas_cell_type_score_{i}" for i in range(1, NUM_CALL_SLOTS + 1)] if infer_labels else []
         cluster_label_cols = (
-            [f"cas_cluster_type_label_{i}" for i in range(1, top_k + 1)] if cluster_label_obs_column is not None else []
+            [f"cas_cluster_type_label_{i}" for i in range(1, NUM_CALL_SLOTS + 1)]
+            if cluster_label_obs_column is not None
+            else []
         )
         cluster_name_cols = (
-            [f"cas_cluster_type_name_{i}" for i in range(1, top_k + 1)] if cluster_label_obs_column is not None else []
+            [f"cas_cluster_type_name_{i}" for i in range(1, NUM_CALL_SLOTS + 1)]
+            if cluster_label_obs_column is not None
+            else []
         )
         cluster_score_cols = (
-            [f"cas_cluster_type_score_{i}" for i in range(1, top_k + 1)] if cluster_label_obs_column is not None else []
+            [f"cas_cluster_type_score_{i}" for i in range(1, NUM_CALL_SLOTS + 1)]
+            if cluster_label_obs_column is not None
+            else []
         )
         knn_label_cols = (
-            [f"cas_knn_cell_type_label_{i}" for i in range(1, top_k + 1)] if knn_smoothing is not None else []
+            [f"cas_knn_cell_type_label_{i}" for i in range(1, NUM_CALL_SLOTS + 1)] if knn_smoothing is not None else []
         )
         knn_name_cols = (
-            [f"cas_knn_cell_type_name_{i}" for i in range(1, top_k + 1)] if knn_smoothing is not None else []
+            [f"cas_knn_cell_type_name_{i}" for i in range(1, NUM_CALL_SLOTS + 1)] if knn_smoothing is not None else []
         )
         knn_score_cols = (
-            [f"cas_knn_cell_type_score_{i}" for i in range(1, top_k + 1)] if knn_smoothing is not None else []
+            [f"cas_knn_cell_type_score_{i}" for i in range(1, NUM_CALL_SLOTS + 1)] if knn_smoothing is not None else []
         )
         all_cols = [
             c
@@ -291,10 +299,11 @@ def annotate(
     help="Minimum score for a cell type call to be included. Used when --infer-labels is set.",
 )
 @click.option(
-    "--top-k",
-    default=3,
+    "--flavor",
+    type=click.Choice(FLAVOR_NAMES, case_sensitive=False),
+    default=DEFAULT_FLAVOR,
     show_default=True,
-    help="Number of top cell type calls per cell. Used when --infer-labels is set.",
+    help="Selection algorithm: depth, depth_levels, greedy, beam_endpoint, beam_path_mean.",
 )
 @click.option(
     "--save-metadata/--no-save-metadata",
@@ -330,7 +339,7 @@ def annotate(
     "use_shortest_path",
     default=False,
     show_default=True,
-    help="Rank top-k calls by shortest or longest ontology path depth. Used with --infer-labels, --cluster-label, --knn-smoothing.",
+    help="Rank calls by shortest or longest ontology path depth. Affects the depth and depth_levels flavors only.",
 )
 def annotate_command(
     input_path: str,
@@ -346,7 +355,7 @@ def annotate_command(
     weighting_prefactor: float,
     infer_labels: bool,
     min_acceptable_score: float,
-    top_k: int,
+    flavor: str,
     save_metadata: bool,
     save_ontology_resource: bool,
     output_h5ad: t.Optional[str],
@@ -377,7 +386,7 @@ def annotate_command(
         weighting_prefactor=weighting_prefactor,
         infer_labels=infer_labels,
         min_acceptable_score=min_acceptable_score,
-        top_k=top_k,
+        flavor=flavor,
         save_metadata=save_metadata,
         save_ontology_resource=save_ontology_resource,
         output_h5ad=output_h5ad,

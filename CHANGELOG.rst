@@ -17,7 +17,17 @@ and this project adheres to `Semantic Versioning <https://semver.org/spec/v2.0.0
 
   Changed
   ~~~~~~~
-  
+  - ``compute_most_granular_top_k_calls_*`` and ``get_most_granular_top_k_calls`` no longer take ``top_k``;
+    every call writes four ranked slots, and ``annotate`` gained ``--flavor`` instead of ``--top-k``.
+  - ``use_shortest_path`` now affects the ``depth`` and ``depth_levels`` flavors only.
+
+  Added
+  ~~~~~
+  - Postprocessing flavors selectable through ``flavor``: ``depth`` (default, previous behaviour),
+    ``depth_levels``, ``greedy``, ``beam_endpoint`` and ``beam_path_mean``.
+  - ``CASService.get_cell_granularity_resource`` and ``CASClient._get_granularity_resource`` fetch and cache
+    the curated granularity resource used by the mapped flavors.
+
   Fixed
   ~~~~~
 
