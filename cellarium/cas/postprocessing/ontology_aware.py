@@ -2,7 +2,6 @@ import typing as t
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from enum import Enum
-from operator import itemgetter
 
 import numpy as np
 import scipy.sparse as sp
@@ -11,7 +10,9 @@ from anndata import AnnData
 from cellarium.cas.logging import logger
 from cellarium.cas.models import CellTypeOntologyAwareResults
 
+from . import flavors
 from .cell_ontology.cell_ontology_cache import CL_CELL_ROOT_NODE, CellOntologyCache
+from .cell_ontology.granularity_cache import CellGranularityCache
 from .common import get_obs_indices_for_cluster
 
 # AnnData-related constants
@@ -305,36 +306,50 @@ def get_most_granular_top_k_calls(
     aggregated_scores: AggregatedCellOntologyScores,
     cl: CellOntologyCache,
     min_acceptable_score: float,
-    top_k: int = 1,
+    flavor: str = flavors.DEFAULT_FLAVOR,
+    granularity_cache: t.Optional[CellGranularityCache] = None,
     root_note: str = CL_CELL_ROOT_NODE,
     use_shortest_path: bool = False,
+    beam_width: int = flavors.BEAM_WIDTH_DEFAULT,
 ) -> t.List[tuple]:
-    if use_shortest_path:
-        depth_map = cl.get_shortest_path_lengths_from_target(root_note)
-    else:
-        depth_map = cl.get_longest_path_lengths_from_target(root_note)
-    trunc_list = sorted(
-        (
-            (score, depth_map[cl_name], cl_name)
-            for score, cl_name in zip(aggregated_scores.aggregated_scores_c, aggregated_scores.cl_names)
-            if score >= min_acceptable_score
-        ),
-        key=itemgetter(1, 0),
-        reverse=True,
-    )[:top_k]
-    trunc_list += [(1.0, 0, root_note)] * (top_k - len(trunc_list))
-    return trunc_list
+    """Return four ranked calls from the selected postprocessing flavor."""
+    return flavors.run_flavor(
+        flavor=flavor,
+        aggregated_scores=aggregated_scores,
+        cl=cl,
+        min_acceptable_score=min_acceptable_score,
+        granularity_cache=granularity_cache,
+        root_note=root_note,
+        use_shortest_path=use_shortest_path,
+        beam_width=beam_width,
+    )
 
 
 def compute_most_granular_top_k_calls_single(
     adata: AnnData,
     cl: CellOntologyCache,
     min_acceptable_score: float,
-    top_k: int = 3,
     obs_prefix: str = "cas_cell_type",
     root_note: str = CL_CELL_ROOT_NODE,
     use_shortest_path: bool = False,
+    flavor: str = flavors.DEFAULT_FLAVOR,
+    granularity_cache: t.Optional[CellGranularityCache] = None,
 ):
+    """
+    Assign the most granular cell type calls to individual cells in ``adata.obs``.
+
+    :param adata: AnnData object with ``cas_cl_scores`` already inserted via :meth:`insert_ontology_aware_response`.
+    :param cl: The CellOntologyCache object containing cell ontology term names and labels.
+    :param min_acceptable_score: Minimum evidence score for a cell type call to be considered.
+    :param obs_prefix: Prefix for the ``.obs`` columns to write results into.
+    :param root_note: Root node of the cell ontology used for ranking.
+    :param use_shortest_path: Whether to use shortest (True) or longest (False) path depth for ranking.
+        Affects the ``depth`` and ``depth_levels`` flavors only.
+    :param flavor: Selection algorithm, one of ``depth``, ``depth_levels``, ``greedy``,
+        ``beam_endpoint`` or ``beam_path_mean``. Every flavor writes four ranked slots.
+        Defaults to ``beam_endpoint``.
+    :param granularity_cache: Curated granularity cache; required by every flavor except ``depth``.
+    """
     top_k_calls_dict = defaultdict(list)
     scores_array_nc = adata.obsm[CAS_CL_SCORES_ANNDATA_OBSM_KEY].toarray()
 
@@ -352,15 +367,39 @@ def compute_most_granular_top_k_calls_single(
     for i_cell in range(adata.n_obs):
         aggregated_scores.aggregated_scores_c = scores_array_nc[i_cell]
         top_k_output = get_most_granular_top_k_calls(
-            aggregated_scores, cl, min_acceptable_score, top_k, root_note, use_shortest_path
+            aggregated_scores=aggregated_scores,
+            cl=cl,
+            min_acceptable_score=min_acceptable_score,
+            flavor=flavor,
+            granularity_cache=granularity_cache,
+            root_note=root_note,
+            use_shortest_path=use_shortest_path,
         )
-        for k in range(top_k):
+        for k in range(flavors.NUM_CALL_SLOTS):
             top_k_calls_dict[f"{obs_prefix}_score_{k + 1}"].append(top_k_output[k][0])
             top_k_calls_dict[f"{obs_prefix}_name_{k + 1}"].append(top_k_output[k][2])
             top_k_calls_dict[f"{obs_prefix}_label_{k + 1}"].append(cl.cl_names_to_labels_map[top_k_output[k][2]])
 
     for k, v in top_k_calls_dict.items():
         adata.obs[k] = v
+
+
+@dataclass(frozen=True)
+class KNeighborsConfig:
+    """
+    Options for deriving the kNN neighborhood used by the kNN postprocessing entry point.
+
+    Attributes:
+        k_neighbors (int): Number of nearest query-cell neighbors to aggregate per cell, in addition to the cell.
+        representation_obsm_key (str, optional): ``adata.obsm`` key holding the representation used to build the
+            kNN graph when it is missing; ``None`` uses ``adata.X``.
+        compute_neighbors_if_missing (bool): Whether to compute a kNN graph with ``scanpy.pp.neighbors`` when
+            ``adata.obsp['distances']`` is absent.
+    """
+
+    k_neighbors: int = 5
+    representation_obsm_key: t.Optional[str] = None
+    compute_neighbors_if_missing: bool = True
 
 
 def get_knn_neighbor_indices(
@@ -432,16 +471,15 @@ def compute_most_granular_top_k_calls_knn(
     adata: AnnData,
     cl: CellOntologyCache,
     min_acceptable_score: float,
-    k_neighbors: int = 5,
-    representation_obsm_key: t.Optional[str] = None,
-    compute_neighbors_if_missing: bool = True,
+    neighbors: KNeighborsConfig = KNeighborsConfig(),
     aggregation_op: CellOntologyScoresAggregationOp = CellOntologyScoresAggregationOp.MEAN,
     aggregation_domain: CellOntologyScoresAggregationDomain = CellOntologyScoresAggregationDomain.ALL_CELLS,
     aggregation_score_threshold: float = 1e-4,
-    top_k: int = 3,
     obs_prefix: str = "cas_knn_cell_type",
     root_note: str = CL_CELL_ROOT_NODE,
     use_shortest_path: bool = False,
+    flavor: str = flavors.DEFAULT_FLAVOR,
+    granularity_cache: t.Optional[CellGranularityCache] = None,
 ):
     """
     Assign the most granular top-k cell type calls per kNN neighborhood in ``adata.obs``.
@@ -453,30 +491,32 @@ def compute_most_granular_top_k_calls_knn(
     :param adata: AnnData object with ``cas_cl_scores`` already inserted via :meth:`insert_ontology_aware_response`.
     :param cl: The CellOntologyCache object containing cell ontology term names and labels.
     :param min_acceptable_score: Minimum evidence score for a cell type call to be considered.
-    :param representation_obsm_key: Optional ``adata.obsm`` key holding the query-cell representation used to
-        build the kNN graph when it is missing. ``None`` (default) uses ``adata.X``.
-    :param compute_neighbors_if_missing: If True and no kNN graph is stored in ``adata.obsp['distances']``,
-        compute one with ``scanpy.pp.neighbors``. Defaults to True.
+    :param neighbors: kNN graph options: ``k_neighbors``, ``representation_obsm_key`` and
+        ``compute_neighbors_if_missing``.
     :raises ValueError: If no graph exists and computation is disabled, or if the graph has fewer than
-        ``k_neighbors`` non-self neighbors for any cell.
+        ``neighbors.k_neighbors`` non-self neighbors for any cell.
     :param aggregation_op: The aggregation operation to apply to the CAS scores within each neighborhood.
     :param aggregation_domain: The domain over which to perform the aggregation.
     :param aggregation_score_threshold: The threshold value for considering a CAS score as non-zero.
-    :param top_k: Number of top calls to make per neighborhood.
     :param obs_prefix: Prefix for the ``.obs`` columns to write results into.
     :param root_note: Root node of the cell ontology used for ranking.
     :param use_shortest_path: Whether to use shortest (True) or longest (False) path depth for ranking.
+        Affects the ``depth`` and ``depth_levels`` flavors only.
+    :param flavor: Selection algorithm, one of ``depth``, ``depth_levels``, ``greedy``,
+        ``beam_endpoint`` or ``beam_path_mean``. Every flavor writes four ranked slots.
+        Defaults to ``beam_endpoint``.
+    :param granularity_cache: Curated granularity cache; required by every flavor except ``depth``.
     """
     neighbor_indices = get_knn_neighbor_indices(
         adata=adata,
-        k_neighbors=k_neighbors,
-        representation_obsm_key=representation_obsm_key,
-        compute_neighbors_if_missing=compute_neighbors_if_missing,
+        k_neighbors=neighbors.k_neighbors,
+        representation_obsm_key=neighbors.representation_obsm_key,
+        compute_neighbors_if_missing=neighbors.compute_neighbors_if_missing,
     )
 
     n_obs = adata.n_obs
     top_k_calls_dict = {}
-    for k in range(top_k):
+    for k in range(flavors.NUM_CALL_SLOTS):
         top_k_calls_dict[f"{obs_prefix}_score_{k + 1}"] = [None] * n_obs
         top_k_calls_dict[f"{obs_prefix}_name_{k + 1}"] = [None] * n_obs
         top_k_calls_dict[f"{obs_prefix}_label_{k + 1}"] = [None] * n_obs
@@ -488,9 +528,15 @@ def compute_most_granular_top_k_calls_knn(
             adata, obs_indices, aggregation_op, aggregation_domain, aggregation_score_threshold
         )
         top_k_output = get_most_granular_top_k_calls(
-            aggregated_scores, cl, min_acceptable_score, top_k, root_note, use_shortest_path
+            aggregated_scores=aggregated_scores,
+            cl=cl,
+            min_acceptable_score=min_acceptable_score,
+            flavor=flavor,
+            granularity_cache=granularity_cache,
+            root_note=root_note,
+            use_shortest_path=use_shortest_path,
         )
-        for k in range(top_k):
+        for k in range(flavors.NUM_CALL_SLOTS):
             top_k_calls_dict[f"{obs_prefix}_score_{k + 1}"][i_cell] = top_k_output[k][0]
             top_k_calls_dict[f"{obs_prefix}_name_{k + 1}"][i_cell] = top_k_output[k][2]
             top_k_calls_dict[f"{obs_prefix}_label_{k + 1}"][i_cell] = cl.cl_names_to_labels_map[top_k_output[k][2]]
@@ -507,13 +553,33 @@ def compute_most_granular_top_k_calls_cluster(
     aggregation_op: CellOntologyScoresAggregationOp = CellOntologyScoresAggregationOp.MEAN,
     aggregation_domain: CellOntologyScoresAggregationDomain = CellOntologyScoresAggregationDomain.ALL_CELLS,
     aggregation_score_threshod: float = 1e-4,
-    top_k: int = 3,
     obs_prefix: str = "cas_cell_type",
     root_note: str = CL_CELL_ROOT_NODE,
     use_shortest_path: bool = False,
+    flavor: str = flavors.DEFAULT_FLAVOR,
+    granularity_cache: t.Optional[CellGranularityCache] = None,
 ):
+    """
+    Assign the most granular cell type calls per cluster in ``adata.obs``.
+
+    :param adata: AnnData object with ``cas_cl_scores`` already inserted via :meth:`insert_ontology_aware_response`.
+    :param cl: The CellOntologyCache object containing cell ontology term names and labels.
+    :param min_acceptable_score: Minimum evidence score for a cell type call to be considered.
+    :param cluster_label_obs_column: The ``.obs`` column name containing cluster labels.
+    :param aggregation_op: The aggregation operation to apply to the CAS scores within each cluster.
+    :param aggregation_domain: The domain over which to perform the aggregation.
+    :param aggregation_score_threshod: The threshold value for considering a CAS score as non-zero.
+    :param obs_prefix: Prefix for the ``.obs`` columns to write results into.
+    :param root_note: Root node of the cell ontology used for ranking.
+    :param use_shortest_path: Whether to use shortest (True) or longest (False) path depth for ranking.
+        Affects the ``depth`` and ``depth_levels`` flavors only.
+    :param flavor: Selection algorithm, one of ``depth``, ``depth_levels``, ``greedy``,
+        ``beam_endpoint`` or ``beam_path_mean``. Every flavor writes four ranked slots.
+        Defaults to ``beam_endpoint``.
+    :param granularity_cache: Curated granularity cache; required by every flavor except ``depth``.
+    """
     top_k_calls_dict = {}
-    for k in range(top_k):
+    for k in range(flavors.NUM_CALL_SLOTS):
         top_k_calls_dict[f"{obs_prefix}_score_{k + 1}"] = [None] * adata.n_obs
         top_k_calls_dict[f"{obs_prefix}_name_{k + 1}"] = [None] * adata.n_obs
         top_k_calls_dict[f"{obs_prefix}_label_{k + 1}"] = [None] * adata.n_obs
@@ -528,9 +594,15 @@ def compute_most_granular_top_k_calls_cluster(
             adata, obs_indices, aggregation_op, aggregation_domain, aggregation_score_threshod
         )
         top_k_output = get_most_granular_top_k_calls(
-            aggregated_scores, cl, min_acceptable_score, top_k, root_note, use_shortest_path
+            aggregated_scores=aggregated_scores,
+            cl=cl,
+            min_acceptable_score=min_acceptable_score,
+            flavor=flavor,
+            granularity_cache=granularity_cache,
+            root_note=root_note,
+            use_shortest_path=use_shortest_path,
         )
-        for k in range(top_k):
+        for k in range(flavors.NUM_CALL_SLOTS):
             _update_list(top_k_calls_dict[f"{obs_prefix}_score_{k + 1}"], obs_indices, top_k_output[k][0])
             _update_list(top_k_calls_dict[f"{obs_prefix}_name_{k + 1}"], obs_indices, top_k_output[k][2])
             _update_list(

@@ -65,12 +65,12 @@ in ``adata.uns['cas_metadata']``::
 Best cell type label assignment
 ---------------------------------
 
-Assign the most granular top-k cell type calls to individual cells::
+Assign the most granular cell type calls to individual cells::
 
     cas.compute_most_granular_top_k_calls_single(
         adata=adata,
         min_acceptable_score=0.2,
-        top_k=3,
+        flavor="depth",
         obs_prefix="cas_cell_type",
     )
 
@@ -80,7 +80,7 @@ Or assign calls per cluster::
         adata=adata,
         min_acceptable_score=0.2,
         cluster_label_obs_column="cluster_label",
-        top_k=3,
+        flavor="depth",
         obs_prefix="cas_cell_type_cluster",
     )
 
@@ -90,7 +90,7 @@ Or smooth scores over each cell's local kNN neighborhood while keeping one resul
         adata=adata,
         min_acceptable_score=0.2,
         k_neighbors=30,
-        top_k=3,
+        flavor="depth",
         obs_prefix="cas_knn_cell_type",
     )
 
@@ -99,14 +99,26 @@ it computes one with ``scanpy.pp.neighbors`` by default. Set
 ``compute_neighbors_if_missing=False`` to require a precomputed graph. The graph must
 contain at least ``k_neighbors`` non-self neighbors per cell.
 
-All three methods accept ``use_shortest_path`` (default ``False``). By default calls are ranked
-by longest ontology path depth from the cell root; pass ``use_shortest_path=True`` to rank by
-shortest path depth instead::
+All three methods write four ranked ``cas_cell_type_{score,name,label}_1..4`` columns per context.
+They accept ``flavor`` (default ``"beam_endpoint"``) to switch the selection algorithm: ``depth``,
+``depth_levels``, ``greedy``, ``beam_endpoint`` or ``beam_path_mean``. Every flavor except ``depth``
+fetches the curated granularity resource for the active model and reconstructs the ``l1..l4`` levels
+of the selected term; pass ``flavor="depth"`` for the previous top-k-by-depth behaviour::
 
     cas.compute_most_granular_top_k_calls_single(
         adata=adata,
         min_acceptable_score=0.2,
-        top_k=3,
+        flavor="depth_levels",
+    )
+
+All three methods accept ``use_shortest_path`` (default ``False``), which affects the ``depth`` and
+``depth_levels`` flavors only. By default calls are ranked by longest ontology path depth from the
+cell root; pass ``use_shortest_path=True`` to rank by shortest path depth instead::
+
+    cas.compute_most_granular_top_k_calls_single(
+        adata=adata,
+        min_acceptable_score=0.2,
+        flavor="depth",
         use_shortest_path=True,
     )
 

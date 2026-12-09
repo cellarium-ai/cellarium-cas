@@ -46,7 +46,8 @@ runs:
     - name: Compute py3.10 ignore list for pip-audit
       # pillow (13.0.0), filelock (4.2.1), tornado (6.6.1) and soupsieve (3.0.2/4.0.0) advisories
       # need Python >=3.11. Only 3.10 resolves the vulnerable releases here, so
-      # scope the ignore to 3.10 and keep 3.11/3.12 strict.
+      # scope the ignore to 3.10 and keep 3.11/3.12 strict. The filelock 4.1.0 advisories
+      # (CVE-2026-144*) are in the same group: 3.10 resolves 4.1.0, fixed in 4.2.12/4.3.0.
       run: |
         if [ "${{ inputs.python-version }}" = "3.10" ]; then
           {
@@ -117,6 +118,33 @@ runs:
             echo "CVE-2026-126190"
             echo "CVE-2026-126191"
             echo "CVE-2026-126193"
+            echo "CVE-2026-144333"
+            echo "CVE-2026-144334"
+            echo "CVE-2026-144335"
+            echo "CVE-2026-144336"
+            echo "CVE-2026-144338"
+            echo "CVE-2026-144339"
+            echo "CVE-2026-144340"
+            echo "CVE-2026-144342"
+            echo "CVE-2026-144352"
+            echo "CVE-2026-144353"
+            echo "CVE-2026-144381"
+            echo "CVE-2026-144382"
+            echo "CVE-2026-144383"
+            echo "CVE-2026-144384"
+            echo "CVE-2026-144385"
+            echo "CVE-2026-144386"
+            echo "CVE-2026-144387"
+            echo "CVE-2026-144388"
+            echo "CVE-2026-144389"
+            echo "CVE-2026-144391"
+            echo "CVE-2026-144392"
+            echo "CVE-2026-144393"
+            echo "CVE-2026-144394"
+            echo "CVE-2026-144395"
+            echo "CVE-2026-144403"
+            echo "CVE-2026-144404"
+            echo "CVE-2026-144405"
             echo "EOF"
           } >> "$GITHUB_ENV"
         else
