@@ -233,8 +233,9 @@ def test_unknown_flavor_raises():
 
 
 def test_beam_width_must_be_positive():
+    cache = _granularity_cache()
     with pytest.raises(ValueError, match="beam_width must be >= 1"):
-        _run(flavor="beam_endpoint", granularity_cache=_granularity_cache(), beam_width=0)
+        _run(flavor="beam_endpoint", granularity_cache=cache, beam_width=0)
 
 
 def test_mapped_flavor_requires_granularity_cache():

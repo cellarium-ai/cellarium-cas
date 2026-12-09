@@ -24,6 +24,7 @@ from cellarium.cas.postprocessing.flavors import (
     validate_flavor,
 )
 from cellarium.cas.postprocessing.ontology_aware import (
+    KNeighborsConfig,
     compute_most_granular_top_k_calls_cluster,
     compute_most_granular_top_k_calls_knn,
     compute_most_granular_top_k_calls_single,
@@ -118,21 +119,23 @@ def postprocess(
     if knn_smoothing is not None:
         prefixes.append(KNN_PREFIX)
 
-    common = dict(
-        adata=adata,
-        cl=cl,
-        min_acceptable_score=min_acceptable_score,
-        flavor=flavor,
-        granularity_cache=granularity_cache,
-        use_shortest_path=use_shortest_path,
-    )
+    common = {
+        "adata": adata,
+        "cl": cl,
+        "min_acceptable_score": min_acceptable_score,
+        "flavor": flavor,
+        "granularity_cache": granularity_cache,
+        "use_shortest_path": use_shortest_path,
+    }
     compute_most_granular_top_k_calls_single(obs_prefix=SINGLE_PREFIX, **common)
     if cluster_label_obs_column is not None:
         compute_most_granular_top_k_calls_cluster(
             cluster_label_obs_column=cluster_label_obs_column, obs_prefix=CLUSTER_PREFIX, **common
         )
     if knn_smoothing is not None:
-        compute_most_granular_top_k_calls_knn(k_neighbors=knn_smoothing, obs_prefix=KNN_PREFIX, **common)
+        compute_most_granular_top_k_calls_knn(
+            neighbors=KNeighborsConfig(k_neighbors=knn_smoothing), obs_prefix=KNN_PREFIX, **common
+        )
 
     labels_df = collect_label_frame(adata=adata, prefixes=prefixes)
 

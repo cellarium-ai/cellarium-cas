@@ -369,6 +369,24 @@ def compute_most_granular_top_k_calls_single(
         adata.obs[k] = v
 
 
+@dataclass(frozen=True)
+class KNeighborsConfig:
+    """
+    Options for deriving the kNN neighborhood used by the kNN postprocessing entry point.
+
+    Attributes:
+        k_neighbors (int): Number of nearest query-cell neighbors to aggregate per cell, in addition to the cell.
+        representation_obsm_key (str, optional): ``adata.obsm`` key holding the representation used to build the
+            kNN graph when it is missing; ``None`` uses ``adata.X``.
+        compute_neighbors_if_missing (bool): Whether to compute a kNN graph with ``scanpy.pp.neighbors`` when
+            ``adata.obsp['distances']`` is absent.
+    """
+
+    k_neighbors: int = 5
+    representation_obsm_key: t.Optional[str] = None
+    compute_neighbors_if_missing: bool = True
+
+
 def get_knn_neighbor_indices(
     adata: AnnData,
     k_neighbors: int,
@@ -438,9 +456,7 @@ def compute_most_granular_top_k_calls_knn(
     adata: AnnData,
     cl: CellOntologyCache,
     min_acceptable_score: float,
-    k_neighbors: int = 5,
-    representation_obsm_key: t.Optional[str] = None,
-    compute_neighbors_if_missing: bool = True,
+    neighbors: KNeighborsConfig = KNeighborsConfig(),
     aggregation_op: CellOntologyScoresAggregationOp = CellOntologyScoresAggregationOp.MEAN,
     aggregation_domain: CellOntologyScoresAggregationDomain = CellOntologyScoresAggregationDomain.ALL_CELLS,
     aggregation_score_threshold: float = 1e-4,
@@ -460,12 +476,10 @@ def compute_most_granular_top_k_calls_knn(
     :param adata: AnnData object with ``cas_cl_scores`` already inserted via :meth:`insert_ontology_aware_response`.
     :param cl: The CellOntologyCache object containing cell ontology term names and labels.
     :param min_acceptable_score: Minimum evidence score for a cell type call to be considered.
-    :param representation_obsm_key: Optional ``adata.obsm`` key holding the query-cell representation used to
-        build the kNN graph when it is missing. ``None`` (default) uses ``adata.X``.
-    :param compute_neighbors_if_missing: If True and no kNN graph is stored in ``adata.obsp['distances']``,
-        compute one with ``scanpy.pp.neighbors``. Defaults to True.
+    :param neighbors: kNN graph options: ``k_neighbors``, ``representation_obsm_key`` and
+        ``compute_neighbors_if_missing``.
     :raises ValueError: If no graph exists and computation is disabled, or if the graph has fewer than
-        ``k_neighbors`` non-self neighbors for any cell.
+        ``neighbors.k_neighbors`` non-self neighbors for any cell.
     :param aggregation_op: The aggregation operation to apply to the CAS scores within each neighborhood.
     :param aggregation_domain: The domain over which to perform the aggregation.
     :param aggregation_score_threshold: The threshold value for considering a CAS score as non-zero.
@@ -478,9 +492,9 @@ def compute_most_granular_top_k_calls_knn(
     """
     neighbor_indices = get_knn_neighbor_indices(
         adata=adata,
-        k_neighbors=k_neighbors,
-        representation_obsm_key=representation_obsm_key,
-        compute_neighbors_if_missing=compute_neighbors_if_missing,
+        k_neighbors=neighbors.k_neighbors,
+        representation_obsm_key=neighbors.representation_obsm_key,
+        compute_neighbors_if_missing=neighbors.compute_neighbors_if_missing,
     )
 
     n_obs = adata.n_obs

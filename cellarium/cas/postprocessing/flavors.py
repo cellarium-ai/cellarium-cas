@@ -181,7 +181,7 @@ def flavor_greedy(
         )
         if not children:
             break
-        endpoint = sorted(children, key=lambda name: score_by_name[name], reverse=True)[0]
+        endpoint = max(children, key=lambda name: score_by_name[name])
     return _map_levels(
         cl_name=endpoint,
         granularity_cache=granularity_cache,

@@ -32,6 +32,8 @@ Changed
 - ``compute_most_granular_top_k_calls_*`` and ``get_most_granular_top_k_calls`` no longer take ``top_k``;
   every call writes four ranked slots, and ``annotate`` gained ``--flavor`` instead of ``--top-k``.
 - ``use_shortest_path`` now affects the ``depth`` and ``depth_levels`` flavors only.
+- ``compute_most_granular_top_k_calls_knn`` takes a ``KNeighborsConfig`` for the kNN graph options
+  (``k_neighbors``, ``representation_obsm_key``, ``compute_neighbors_if_missing``).
 
 Added
 ~~~~~
