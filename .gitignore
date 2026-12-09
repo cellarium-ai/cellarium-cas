@@ -142,3 +142,4 @@ cellarium/data/
 # Misc
 *.h5ad
 *.pkl
+python312/
