@@ -15,7 +15,7 @@ if t.TYPE_CHECKING:
 
 NUM_CALL_SLOTS = 4
 BEAM_WIDTH_DEFAULT = 5
-DEFAULT_FLAVOR = "depth"
+DEFAULT_FLAVOR = "beam_endpoint"
 
 Flavor = t.Callable[..., t.List[tuple]]
 

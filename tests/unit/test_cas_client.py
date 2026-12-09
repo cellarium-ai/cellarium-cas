@@ -534,7 +534,7 @@ class TestCasClient:
         adata = self.__mock_anndata_matrix(num_cells=num_cells)
         response = cas_client.annotate_matrix_cell_type_ontology_aware_strategy(matrix=adata, chunk_size=10)
         cas_client.insert_ontology_aware_response(response, adata)
-        cas_client.compute_most_granular_top_k_calls_single(adata=adata, min_acceptable_score=0.2)
+        cas_client.compute_most_granular_top_k_calls_single(adata=adata, min_acceptable_score=0.2, flavor="depth")
 
         for k in range(1, 5):
             assert f"cas_cell_type_score_{k}" in adata.obs
@@ -566,6 +566,26 @@ class TestCasClient:
             headers=ANY,
         )
 
+    def test_default_flavor_is_beam_endpoint_and_fetches_granularity_resource(self):
+        num_cells = 10
+        self.__mock_constructor_calls()
+        self.__mock_annotate_matrix_cell_type_ontology_aware_strategy_calls(num_cells=num_cells)
+        self.__mock_cell_ontology_resource()
+        self.__mock_cell_granularity_resource()
+
+        cas_client = CASClient(api_token=TEST_TOKEN, api_url=TEST_URL)
+        adata = self.__mock_anndata_matrix(num_cells=num_cells)
+        response = cas_client.annotate_matrix_cell_type_ontology_aware_strategy(matrix=adata, chunk_size=10)
+        cas_client.insert_ontology_aware_response(response, adata)
+        cas_client.compute_most_granular_top_k_calls_single(adata=adata, min_acceptable_score=0.2)
+
+        for k in range(1, 5):
+            assert f"cas_cell_type_name_{k}" in adata.obs
+        verify(requests, times=1).get(
+            url=f"{TEST_URL}/api/cellarium-general/cell-granularity-resource/{TEST_ONTOLOGY_RESOURCE_NAME}",
+            headers=ANY,
+        )
+
     def test_depth_flavor_does_not_fetch_granularity_resource(self):
         num_cells = 5
         self.__mock_constructor_calls()
@@ -576,7 +596,7 @@ class TestCasClient:
         adata = self.__mock_anndata_matrix(num_cells=num_cells)
         response = cas_client.annotate_matrix_cell_type_ontology_aware_strategy(matrix=adata, chunk_size=10)
         cas_client.insert_ontology_aware_response(response, adata)
-        cas_client.compute_most_granular_top_k_calls_single(adata=adata, min_acceptable_score=0.2)
+        cas_client.compute_most_granular_top_k_calls_single(adata=adata, min_acceptable_score=0.2, flavor="depth")
 
         verify(requests, times=0).get(
             url=f"{TEST_URL}/api/cellarium-general/cell-granularity-resource/{TEST_ONTOLOGY_RESOURCE_NAME}",
@@ -603,6 +623,7 @@ class TestCasClient:
             min_acceptable_score=0.2,
             cluster_label_obs_column="cluster_label",
             obs_prefix="cas_cluster_type",
+            flavor="depth",
         )
 
         for k in range(1, 5):
@@ -636,6 +657,7 @@ class TestCasClient:
             min_acceptable_score=0.2,
             k_neighbors=k_neighbors,
             obs_prefix="cas_knn_cell_type",
+            flavor="depth",
         )
 
         for k in range(1, 5):
@@ -652,6 +674,7 @@ class TestCasClient:
                 adata=adata,
                 min_acceptable_score=0.2,
                 k_neighbors=4,
+                flavor="depth",
             )
 
     def test_compute_most_granular_top_k_calls_knn_requires_graph_when_flag_false(self):
@@ -673,6 +696,7 @@ class TestCasClient:
                 min_acceptable_score=0.2,
                 k_neighbors=3,
                 compute_neighbors_if_missing=False,
+                flavor="depth",
             )
 
     def __mock_search_nearest_neighbor_by_matrix_calls(self, num_cells: int = 3, num_features: int = 3):

@@ -100,10 +100,10 @@ it computes one with ``scanpy.pp.neighbors`` by default. Set
 contain at least ``k_neighbors`` non-self neighbors per cell.
 
 All three methods write four ranked ``cas_cell_type_{score,name,label}_1..4`` columns per context.
-They accept ``flavor`` (default ``"depth"``) to switch the selection algorithm: ``depth``,
+They accept ``flavor`` (default ``"beam_endpoint"``) to switch the selection algorithm: ``depth``,
 ``depth_levels``, ``greedy``, ``beam_endpoint`` or ``beam_path_mean``. Every flavor except ``depth``
 fetches the curated granularity resource for the active model and reconstructs the ``l1..l4`` levels
-of the selected term::
+of the selected term; pass ``flavor="depth"`` for the previous top-k-by-depth behaviour::
 
     cas.compute_most_granular_top_k_calls_single(
         adata=adata,

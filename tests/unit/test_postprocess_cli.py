@@ -67,7 +67,7 @@ def run_postprocess(annotate_dir, out, *args):
 
 
 def test_depth_flavor_reruns_offline(annotate_dir, tmp_path):
-    labels, metadata = run_postprocess(annotate_dir, tmp_path / "depth")
+    labels, metadata = run_postprocess(annotate_dir, tmp_path / "depth", "--flavor", "depth")
     columns = {f"cas_cell_type_{field}_{slot}" for field in ("label", "name", "score") for slot in range(1, 5)}
     assert columns <= set(labels.columns)
     assert labels.loc["cell-0", "cas_cell_type_name_1"] == "CL:0000006"
@@ -96,7 +96,7 @@ def test_mapped_flavor_requires_granularity_resource(tmp_path):
 
 def test_depth_flavor_does_not_require_granularity_resource(tmp_path):
     source = _write_annotate_dir(tmp_path / "annotate", include_granularity=False)
-    run_postprocess(source, tmp_path / "out")
+    run_postprocess(source, tmp_path / "out", "--flavor", "depth")
 
 
 def test_cluster_flavor_reloads_input_path(tmp_path):
@@ -207,3 +207,8 @@ def test_annotate_saves_inputs_for_offline_postprocess(tmp_path, monkeypatch):
     # The saved directory is directly usable by the offline postprocess CLI.
     labels, _ = run_postprocess(output_dir, tmp_path / "postprocessed", "--flavor", "depth_levels")
     assert labels.shape[0] == 2
+
+
+def test_default_flavor_is_beam_endpoint(annotate_dir, tmp_path):
+    _, metadata = run_postprocess(annotate_dir, tmp_path / "default")
+    assert metadata["postprocessing"]["flavor"] == "beam_endpoint"

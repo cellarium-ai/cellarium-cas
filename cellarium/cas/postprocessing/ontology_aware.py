@@ -335,6 +335,21 @@ def compute_most_granular_top_k_calls_single(
     flavor: str = flavors.DEFAULT_FLAVOR,
     granularity_cache: t.Optional[CellGranularityCache] = None,
 ):
+    """
+    Assign the most granular cell type calls to individual cells in ``adata.obs``.
+
+    :param adata: AnnData object with ``cas_cl_scores`` already inserted via :meth:`insert_ontology_aware_response`.
+    :param cl: The CellOntologyCache object containing cell ontology term names and labels.
+    :param min_acceptable_score: Minimum evidence score for a cell type call to be considered.
+    :param obs_prefix: Prefix for the ``.obs`` columns to write results into.
+    :param root_note: Root node of the cell ontology used for ranking.
+    :param use_shortest_path: Whether to use shortest (True) or longest (False) path depth for ranking.
+        Affects the ``depth`` and ``depth_levels`` flavors only.
+    :param flavor: Selection algorithm, one of ``depth``, ``depth_levels``, ``greedy``,
+        ``beam_endpoint`` or ``beam_path_mean``. Every flavor writes four ranked slots.
+        Defaults to ``beam_endpoint``.
+    :param granularity_cache: Curated granularity cache; required by every flavor except ``depth``.
+    """
     top_k_calls_dict = defaultdict(list)
     scores_array_nc = adata.obsm[CAS_CL_SCORES_ANNDATA_OBSM_KEY].toarray()
 
@@ -487,7 +502,9 @@ def compute_most_granular_top_k_calls_knn(
     :param root_note: Root node of the cell ontology used for ranking.
     :param use_shortest_path: Whether to use shortest (True) or longest (False) path depth for ranking.
         Affects the ``depth`` and ``depth_levels`` flavors only.
-    :param flavor: Selection algorithm; every flavor writes four ranked slots.
+    :param flavor: Selection algorithm, one of ``depth``, ``depth_levels``, ``greedy``,
+        ``beam_endpoint`` or ``beam_path_mean``. Every flavor writes four ranked slots.
+        Defaults to ``beam_endpoint``.
     :param granularity_cache: Curated granularity cache; required by every flavor except ``depth``.
     """
     neighbor_indices = get_knn_neighbor_indices(
@@ -556,7 +573,9 @@ def compute_most_granular_top_k_calls_cluster(
     :param root_note: Root node of the cell ontology used for ranking.
     :param use_shortest_path: Whether to use shortest (True) or longest (False) path depth for ranking.
         Affects the ``depth`` and ``depth_levels`` flavors only.
-    :param flavor: Selection algorithm; every flavor writes four ranked slots.
+    :param flavor: Selection algorithm, one of ``depth``, ``depth_levels``, ``greedy``,
+        ``beam_endpoint`` or ``beam_path_mean``. Every flavor writes four ranked slots.
+        Defaults to ``beam_endpoint``.
     :param granularity_cache: Curated granularity cache; required by every flavor except ``depth``.
     """
     top_k_calls_dict = {}

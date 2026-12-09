@@ -179,7 +179,10 @@ class CASClient:
         :param obs_prefix: Prefix for the ``.obs`` columns to write results into.
         :param use_shortest_path: Whether to use shortest (True) or longest (False) path depth for ranking.
             Affects the ``depth`` and ``depth_levels`` flavors only.
-        :param flavor: Selection algorithm; every flavor writes four ranked slots. Defaults to ``depth``.
+        :param flavor: Selection algorithm, one of ``depth``, ``depth_levels``, ``greedy``,
+            ``beam_endpoint`` or ``beam_path_mean``. Every flavor writes four ranked slots.
+            Defaults to ``beam_endpoint``. Every flavor except ``depth`` needs the curated
+            granularity resource, which is fetched automatically.
         """
         resource_name = (
             adata.uns.get(CAS_METADATA_ANNDATA_UNS_KEY, {}).get("ontology_resource_name")
@@ -217,7 +220,10 @@ class CASClient:
         :param obs_prefix: Prefix for the ``.obs`` columns to write results into.
         :param use_shortest_path: Whether to use shortest (True) or longest (False) path depth for ranking.
             Affects the ``depth`` and ``depth_levels`` flavors only.
-        :param flavor: Selection algorithm; every flavor writes four ranked slots. Defaults to ``depth``.
+        :param flavor: Selection algorithm, one of ``depth``, ``depth_levels``, ``greedy``,
+            ``beam_endpoint`` or ``beam_path_mean``. Every flavor writes four ranked slots.
+            Defaults to ``beam_endpoint``. Every flavor except ``depth`` needs the curated
+            granularity resource, which is fetched automatically.
         """
         resource_name = (
             adata.uns.get(CAS_METADATA_ANNDATA_UNS_KEY, {}).get("ontology_resource_name")
@@ -269,7 +275,10 @@ class CASClient:
         :param obs_prefix: Prefix for the ``.obs`` columns to write results into.
         :param use_shortest_path: Whether to use shortest (True) or longest (False) path depth for ranking.
             Affects the ``depth`` and ``depth_levels`` flavors only.
-        :param flavor: Selection algorithm; every flavor writes four ranked slots. Defaults to ``depth``.
+        :param flavor: Selection algorithm, one of ``depth``, ``depth_levels``, ``greedy``,
+            ``beam_endpoint`` or ``beam_path_mean``. Every flavor writes four ranked slots.
+            Defaults to ``beam_endpoint``. Every flavor except ``depth`` needs the curated
+            granularity resource, which is fetched automatically.
         """
         resource_name = (
             adata.uns.get(CAS_METADATA_ANNDATA_UNS_KEY, {}).get("ontology_resource_name")
