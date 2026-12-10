@@ -36,7 +36,6 @@ At present, CAS outputs annotations exclusively for cell types. In upcoming upda
    modules/usage
    modules/cli
    modules/workflow
-   modules/benchmarking
    modules/changelog
 
 .. toctree::
