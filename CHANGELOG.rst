@@ -27,6 +27,11 @@ and this project adheres to `Semantic Versioning <https://semver.org/spec/v2.0.0
 Unreleased
 ----------
 
+Changed
+~~~~~~~
+- ``cellarium-cas postprocess`` no longer copies ``ontology_response.json`` into output directories; the file
+  remains required in the source ``annotate`` directory.
+
 Removed
 ~~~~~~~
 - Benchmarking moved to the separate ``cellarium-cas-benchmark`` package, which depends on ``cellarium-cas``.

@@ -31,7 +31,7 @@ from cellarium.cas.postprocessing.ontology_aware import (
     insert_cas_ontology_aware_response_into_adata,
 )
 
-_COPIED_FILES = (_io.ONTOLOGY_RESPONSE_FILENAME, _io.ONTOLOGY_RESOURCE_FILENAME, _io.GRANULARITY_RESOURCE_FILENAME)
+_COPIED_FILES = (_io.ONTOLOGY_RESOURCE_FILENAME, _io.GRANULARITY_RESOURCE_FILENAME)
 SINGLE_PREFIX = "cas_cell_type"
 CLUSTER_PREFIX = "cas_cluster_type"
 KNN_PREFIX = "cas_knn_cell_type"
@@ -68,10 +68,11 @@ def postprocess(
     """
     Apply a selection flavor to the saved scores of ``annotate_dir`` and write the result to ``output_dir``.
 
-    The input files (``ontology_response.json``, ``ontology_resource.json`` and, for level flavors,
-    ``granularity_resource.json``) are copied next to the new ``inferred_labels.csv`` and ``metadata.json`` so
-    ``output_dir`` is a self-contained benchmark input. Cluster/kNN runs reload the original input to reuse its
-    cluster assignments or neighbor graph.
+    The ontology resources (``ontology_resource.json`` and, for level flavors, ``granularity_resource.json``) are
+    copied next to the new ``inferred_labels.csv`` and ``metadata.json`` so ``output_dir`` is a self-contained
+    benchmark input. ``ontology_response.json`` is read from ``annotate_dir`` but not copied, because benchmark
+    consumers do not read its contents. Cluster/kNN runs reload the original input to reuse its cluster assignments
+    or neighbor graph.
 
     :param annotate_dir: A directory produced by ``cellarium-cas annotate``.
     :param output_dir: New directory for the results; must differ from ``annotate_dir``.
