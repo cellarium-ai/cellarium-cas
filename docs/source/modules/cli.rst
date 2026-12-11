@@ -49,7 +49,9 @@ output directory per flavor/configuration, without re-running annotation. Benchm
 by model name only, so give each flavor/configuration its own ``--model-name`` or benchmark each
 directory in its own workspace; otherwise runs sharing a model name would merge their confusion
 matrices. Level flavors need ``granularity_resource.json``, which ``annotate`` saves with
-``--save-ontology-resource``. ``--model-name`` writes a different ``model_name`` to the output
+``--save-ontology-resource``. The output directory contains ``inferred_labels.csv``, ``metadata.json``, and
+``ontology_resource.json`` (plus ``granularity_resource.json`` for level flavors); ``ontology_response.json`` is
+read from the annotate directory but is not copied. ``--model-name`` writes a different ``model_name`` to the output
 ``metadata.json``; without it the source value is kept.
 
 .. code-block:: bash

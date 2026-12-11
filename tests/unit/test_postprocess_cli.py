@@ -73,7 +73,7 @@ def test_depth_flavor_reruns_offline(annotate_dir, tmp_path):
     assert labels.loc["cell-0", "cas_cell_type_name_1"] == "CL:0000006"
     assert metadata["postprocessing"]["flavor"] == "depth"
     assert metadata["model_name"] == "m"
-    assert (tmp_path / "depth" / _io.ONTOLOGY_RESPONSE_FILENAME).exists()
+    assert not (tmp_path / "depth" / _io.ONTOLOGY_RESPONSE_FILENAME).exists()
     assert (tmp_path / "depth" / _io.GRANULARITY_RESOURCE_FILENAME).exists()
 
 
